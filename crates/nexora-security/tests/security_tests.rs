@@ -22,6 +22,10 @@ fn test_path_traversal_sanitization() {
     assert!(InputValidator::sanitize_path_traversal("../etc/passwd").is_err());
     assert!(InputValidator::sanitize_path_traversal("..\\Windows\\System32").is_err());
     assert!(InputValidator::sanitize_path_traversal("./nested").is_err());
+    assert!(InputValidator::sanitize_path_traversal(r"\\attacker-server\share\file.txt").is_err());
+    assert!(InputValidator::sanitize_path_traversal("data/%2e%2e/secret.key").is_err());
+    assert!(InputValidator::sanitize_path_traversal("data/NUL").is_err());
+    assert!(InputValidator::sanitize_path_traversal("data/CON.txt").is_err());
 }
 
 #[test]
@@ -63,4 +67,21 @@ fn test_tamper_evident_audit_log_chain() {
     };
 
     assert!(AuditLogger::verify_chain(&tampered_entries).is_err());
+}
+
+#[test]
+fn test_keyed_hmac_tamper_proofing() {
+    let key = b"master_secure_dpapi_hmac_key_2026";
+    let logger = AuditLogger::with_hmac_key(key);
+
+    let e1 = logger.record("USER", "AUTH", "wincred", "SUCCESS", "{}").unwrap();
+    let e2 = logger.record("USER", "SETTING_UPDATE", "threads", "SUCCESS", "{\"threads\":3}").unwrap();
+
+    let entries = vec![e1, e2];
+    // Correct key verifies successfully
+    assert!(AuditLogger::verify_chain_keyed(&entries, Some(key)).is_ok());
+
+    // Adversary without key or with wrong key fails verification
+    let wrong_key = b"attacker_guessed_key_00000000000";
+    assert!(AuditLogger::verify_chain_keyed(&entries, Some(wrong_key)).is_err());
 }

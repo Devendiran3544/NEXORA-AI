@@ -175,6 +175,42 @@ pub async fn store_credential(
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct CredentialStatus {
+    pub provider_id: String,
+    pub has_key: bool,
+    pub last_updated_utc: Option<String>,
+}
+
+#[tauri::command]
+pub async fn check_credential_status(
+    _state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<IpcResponse<CredentialStatus>, String> {
+    if let Err(err) = InputValidator::validate_identifier(&provider_id) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "VALIDATION_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
+    let has_key = CredentialVault::read_secret(&provider_id).is_ok();
+    Ok(IpcResponse {
+        success: true,
+        data: Some(CredentialStatus {
+            provider_id,
+            has_key,
+            last_updated_utc: None,
+        }),
+        error: None,
+    })
+}
+
 #[tauri::command]
 pub async fn send_ai_prompt(
     state: State<'_, AppState>,

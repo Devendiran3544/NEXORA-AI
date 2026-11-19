@@ -89,16 +89,11 @@ impl StorageEngine {
         tokens_out: i64,
         latency_ms: i64,
     ) -> StorageResult<()> {
-        // Generate pseudo-random 12-byte nonce
+        // Cryptographically secure 12-byte (96-bit) nonce generated from OS CSPRNG
         let nonce_bytes: [u8; 12] = {
             let mut b = [0u8; 12];
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            for (i, byte) in b.iter_mut().enumerate() {
-                *byte = ((seed >> (i * 8)) & 0xFF) as u8;
-            }
+            let random_bytes = uuid::Uuid::new_v4();
+            b.copy_from_slice(&random_bytes.as_bytes()[0..12]);
             b
         };
 

@@ -48,11 +48,54 @@ impl InputValidator {
     }
 
     pub fn sanitize_path_traversal(path: &str) -> SecurityResult<()> {
+        if path.is_empty() {
+            return Err(SecurityError::InputValidation("Path cannot be empty".to_string()));
+        }
+
+        // Null byte check
+        if path.contains('\0') {
+            return Err(SecurityError::InputValidation("Path contains forbidden null byte".to_string()));
+        }
+
+        // Directory traversal check
         if path.contains("..") || path.contains("./") || path.contains(".\\") {
             return Err(SecurityError::InputValidation(
                 "Path traversal sequences ('..') are strictly prohibited".to_string(),
             ));
         }
+
+        // URL encoded traversal checks (%2e, %2f, %5c)
+        let lower = path.to_lowercase();
+        if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+            return Err(SecurityError::InputValidation(
+                "URL encoded path traversal sequences are strictly prohibited".to_string(),
+            ));
+        }
+
+        // Prohibit remote SMB / UNC network paths (e.g. \\attacker\share or //attacker/share)
+        if path.starts_with(r"\\") || path.starts_with("//") {
+            return Err(SecurityError::InputValidation(
+                "Remote UNC and network share paths are strictly prohibited".to_string(),
+            ));
+        }
+
+        // Prohibit Windows DOS reserved device names
+        let dos_devices = [
+            "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6",
+            "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6",
+            "lpt7", "lpt8", "lpt9",
+        ];
+        let segments: Vec<&str> = path.split(&['/', '\\'][..]).collect();
+        for seg in segments {
+            let seg_stem = seg.split('.').next().unwrap_or("").to_lowercase();
+            if dos_devices.contains(&seg_stem.as_str()) {
+                return Err(SecurityError::InputValidation(format!(
+                    "Path component '{}' references a forbidden Windows DOS device",
+                    seg
+                )));
+            }
+        }
+
         Ok(())
     }
 }

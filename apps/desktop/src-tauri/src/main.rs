@@ -168,6 +168,7 @@ async fn main() {
             list_modules,
             toggle_module,
             store_credential,
+            check_credential_status,
             send_ai_prompt,
         ])
         .run(tauri::generate_context!())

@@ -19,6 +19,7 @@ pub struct AuditEntry {
 pub struct AuditLogger {
     last_hash: RwLock<String>,
     sequence_id: RwLock<u64>,
+    hmac_key: Option<Vec<u8>>,
 }
 
 impl AuditLogger {
@@ -28,6 +29,15 @@ impl AuditLogger {
         Self {
             last_hash: RwLock::new(Self::GENESIS_HASH.to_string()),
             sequence_id: RwLock::new(0),
+            hmac_key: None,
+        }
+    }
+
+    pub fn with_hmac_key(key: &[u8]) -> Self {
+        Self {
+            last_hash: RwLock::new(Self::GENESIS_HASH.to_string()),
+            sequence_id: RwLock::new(0),
+            hmac_key: Some(key.to_vec()),
         }
     }
 
@@ -35,7 +45,53 @@ impl AuditLogger {
         Self {
             last_hash: RwLock::new(last_hash),
             sequence_id: RwLock::new(sequence_id),
+            hmac_key: None,
         }
+    }
+
+    /// RFC 2104 compliant HMAC-SHA256 for tamper-proof keyed audit hashing
+    pub fn compute_hmac(
+        key: &[u8],
+        prev_hash: &str,
+        timestamp: &str,
+        actor: &str,
+        action: &str,
+        resource: &str,
+        outcome: &str,
+        details: &str,
+    ) -> String {
+        let mut key_block = [0u8; 64];
+        if key.len() > 64 {
+            let mut h = Sha256::new();
+            h.update(key);
+            let res = h.finalize();
+            key_block[..32].copy_from_slice(&res);
+        } else {
+            key_block[..key.len()].copy_from_slice(key);
+        }
+
+        let mut ipad = [0u8; 64];
+        let mut opad = [0u8; 64];
+        for i in 0..64 {
+            ipad[i] = key_block[i] ^ 0x36;
+            opad[i] = key_block[i] ^ 0x5c;
+        }
+
+        let mut inner_hasher = Sha256::new();
+        inner_hasher.update(&ipad);
+        inner_hasher.update(prev_hash.as_bytes());
+        inner_hasher.update(timestamp.as_bytes());
+        inner_hasher.update(actor.as_bytes());
+        inner_hasher.update(action.as_bytes());
+        inner_hasher.update(resource.as_bytes());
+        inner_hasher.update(outcome.as_bytes());
+        inner_hasher.update(details.as_bytes());
+        let inner_hash = inner_hasher.finalize();
+
+        let mut outer_hasher = Sha256::new();
+        outer_hasher.update(&opad);
+        outer_hasher.update(&inner_hash);
+        hex::encode(outer_hasher.finalize())
     }
 
     pub fn compute_hash(
@@ -78,15 +134,27 @@ impl AuditLogger {
         let timestamp_utc = chrono::Utc::now().to_rfc3339();
         let prev_hash = hash_guard.clone();
 
-        let current_hash = Self::compute_hash(
-            &prev_hash,
-            &timestamp_utc,
-            actor,
-            action,
-            resource,
-            outcome,
-            details,
-        );
+        let current_hash = match &self.hmac_key {
+            Some(key) => Self::compute_hmac(
+                key,
+                &prev_hash,
+                &timestamp_utc,
+                actor,
+                action,
+                resource,
+                outcome,
+                details,
+            ),
+            None => Self::compute_hash(
+                &prev_hash,
+                &timestamp_utc,
+                actor,
+                action,
+                resource,
+                outcome,
+                details,
+            ),
+        };
 
         *hash_guard = current_hash.clone();
 
@@ -104,6 +172,10 @@ impl AuditLogger {
     }
 
     pub fn verify_chain(entries: &[AuditEntry]) -> SecurityResult<bool> {
+        Self::verify_chain_keyed(entries, None)
+    }
+
+    pub fn verify_chain_keyed(entries: &[AuditEntry], key: Option<&[u8]>) -> SecurityResult<bool> {
         let mut expected_prev = Self::GENESIS_HASH.to_string();
 
         for entry in entries {
@@ -114,15 +186,27 @@ impl AuditLogger {
                 )));
             }
 
-            let computed = Self::compute_hash(
-                &entry.prev_hash,
-                &entry.timestamp_utc,
-                &entry.actor,
-                &entry.action,
-                &entry.resource,
-                &entry.outcome,
-                &entry.details_json,
-            );
+            let computed = match key {
+                Some(k) => Self::compute_hmac(
+                    k,
+                    &entry.prev_hash,
+                    &entry.timestamp_utc,
+                    &entry.actor,
+                    &entry.action,
+                    &entry.resource,
+                    &entry.outcome,
+                    &entry.details_json,
+                ),
+                None => Self::compute_hash(
+                    &entry.prev_hash,
+                    &entry.timestamp_utc,
+                    &entry.actor,
+                    &entry.action,
+                    &entry.resource,
+                    &entry.outcome,
+                    &entry.details_json,
+                ),
+            };
 
             if computed != entry.current_hash {
                 return Err(SecurityError::AuditTampering(format!(
