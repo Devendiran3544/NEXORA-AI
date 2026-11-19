@@ -3,7 +3,7 @@ import { useAppStore } from '../store/useAppStore';
 import { Mic, Send, Radio, Activity, X } from 'lucide-react';
 
 export const HudView: React.FC = () => {
-  const { messages, isThinking, sendMessage, setUiMode } = useAppStore();
+  const { messages, isThinking, sendMessage, setUiMode, routingMode } = useAppStore();
   const [input, setInput] = useState('');
   const [isListening, setIsListening] = useState(false);
 
@@ -37,7 +37,9 @@ export const HudView: React.FC = () => {
               <div className="flex items-center space-x-2 text-[10px] text-cyan-500/80 font-mono">
                 <span>STATUS: ONLINE</span>
                 <span>•</span>
-                <span>THREAD AFFINITY: 3/4 CORES</span>
+                <span>ROUTING: {routingMode.toUpperCase()}</span>
+                <span>•</span>
+                <span>AFFINITY: 3/4 CORES</span>
               </div>
             </div>
           </div>
@@ -73,7 +75,7 @@ export const HudView: React.FC = () => {
             </div>
           </div>
           <span className="text-[11px] font-mono text-cyan-400/80 tracking-wider">
-            {isThinking ? 'AI SYNTHESIZING...' : isListening ? 'LISTENING (NOISE CANCELLATION ON)...' : 'AWAITING DIRECTIVE'}
+            {isThinking ? 'AI SYNTHESIZING ON RYZEN 3 3300U...' : isListening ? 'LISTENING (NOISE CANCELLATION ON)...' : 'AWAITING DIRECTIVE'}
           </span>
         </div>
 
@@ -88,8 +90,13 @@ export const HudView: React.FC = () => {
                   : 'bg-black/60 border-white/10 text-slate-200 mr-12'
               }`}
             >
-              <div className="text-[10px] text-cyan-400 font-bold mb-1 uppercase">
-                {msg.role === 'user' ? 'OPERATOR' : 'NEXORA CORE'}
+              <div className="text-[10px] text-cyan-400 font-bold mb-1 uppercase flex items-center justify-between">
+                <span>{msg.role === 'user' ? 'OPERATOR' : 'NEXORA CORE'}</span>
+                {msg.routing && (
+                  <span className="text-[9px] text-slate-400 font-normal">
+                    {msg.routing.provider} // {msg.routing.model}
+                  </span>
+                )}
               </div>
               <p className="leading-relaxed">{msg.content}</p>
             </div>
@@ -101,28 +108,30 @@ export const HudView: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsListening(!isListening)}
-            className={`p-2.5 rounded-xl border transition-all ${
+            className={`p-2.5 rounded-xl border transition-colors ${
               isListening
-                ? 'bg-cyan-500 text-black border-cyan-400 shadow-md shadow-cyan-400/50'
-                : 'bg-white/5 border-white/10 text-slate-400 hover:text-cyan-300'
+                ? 'bg-red-500/20 border-red-500/50 text-red-400 animate-pulse'
+                : 'bg-cyan-950/40 border-cyan-500/30 text-cyan-400 hover:bg-cyan-500/20'
             }`}
-            title="Toggle Voice Input (Offline Noise Cancellation)"
+            title="Toggle Voice Input"
           >
             <Mic className="w-4 h-4" />
           </button>
+
           <input
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Type directive for NEXORA Core..."
-            className="flex-1 bg-black/60 border border-cyan-500/30 rounded-xl px-4 py-2.5 text-xs text-cyan-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-400 font-mono"
+            placeholder="ENTER TACTICAL DIRECTIVE..."
+            className="flex-1 bg-black/60 border border-cyan-500/30 rounded-xl px-4 py-2.5 text-xs text-cyan-200 placeholder:text-cyan-800 focus:outline-none focus:border-cyan-400 font-mono tracking-wider"
           />
+
           <button
             type="submit"
             disabled={isThinking || !input.trim()}
-            className="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-black px-4 py-2.5 rounded-xl font-mono text-xs font-bold flex items-center space-x-1.5 transition-all shadow-md shadow-cyan-500/30"
+            className="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-30 text-black px-4 py-2.5 rounded-xl text-xs font-mono font-bold flex items-center space-x-1.5 transition-all shadow-md shadow-cyan-500/30"
           >
-            <span>TRANSMIT</span>
+            <span>EXEC</span>
             <Send className="w-3.5 h-3.5" />
           </button>
         </form>

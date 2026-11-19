@@ -1,9 +1,9 @@
 import React from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { Cpu, HardDrive, ShieldCheck, Sparkles, Orbit } from 'lucide-react';
+import { Cpu, HardDrive, ShieldCheck, Sparkles, Orbit, Layers } from 'lucide-react';
 
 export const Header: React.FC = () => {
-  const { health, uiMode, setUiMode, config } = useAppStore();
+  const { health, uiMode, setUiMode, config, routingMode } = useAppStore();
 
   const isHud = uiMode === 'futuristic_hud';
 
@@ -17,7 +17,11 @@ export const Header: React.FC = () => {
           <div className="flex items-center space-x-2">
             <span className="font-semibold text-sm tracking-wide text-white">NEXORA AI</span>
             <span className="text-[10px] bg-blue-500/20 text-blue-300 font-medium px-1.5 py-0.5 rounded border border-blue-500/30">
-              v{config?.version || '0.1.0'}
+              v{config?.version || '0.2.0'}
+            </span>
+            <span className="hidden sm:inline-flex text-[10px] bg-cyan-500/10 text-cyan-400 font-mono px-2 py-0.5 rounded border border-cyan-500/20 items-center space-x-1">
+              <Layers className="w-3 h-3" />
+              <span className="uppercase">{routingMode.replace('_', ' ')}</span>
             </span>
           </div>
           <p className="text-[10px] text-fluent-muted hidden sm:block">One AI. Complete Digital Intelligence.</p>

@@ -113,6 +113,14 @@ export interface AiProviderConfig {
   activeModel: string;
 }
 
+export interface RoutingInfo {
+  provider: string;
+  model: string;
+  reason: string;
+  isLocal: boolean;
+  privacyEnforced: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -122,18 +130,87 @@ export interface ChatMessage {
   tokensIn?: number;
   tokensOut?: number;
   latencyMs?: number;
+  routing?: RoutingInfo;
 }
 
 export interface ConversationSummary {
-  id: string;
+  conversation_id: string;
   title: string;
-  providerId: string;
-  modelName: string;
-  updatedAtUtc: string;
-  messageCount: number;
+  provider_id?: string | null;
+  model_name: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
 }
 
-// --- 5. Application Configuration ---
+// --- 5. Phase 2 Model Management & Routing ---
+export interface ModelMetadata {
+  id: string;
+  name: string;
+  family: string;
+  parameter_count: string;
+  quantization: string;
+  format: string;
+  file_name: string;
+  file_size_bytes: number;
+  sha256?: string;
+  source_url: string;
+  context_length: number;
+  ram_required_mb: number;
+  is_installed: boolean;
+  installed_path?: string;
+  is_active: boolean;
+  version: string;
+  description: string;
+}
+
+export type DownloadStatus =
+  | 'pending'
+  | 'downloading'
+  | 'verifying'
+  | 'completed'
+  | 'cancelled'
+  | 'failed';
+
+export interface DownloadProgress {
+  model_id: string;
+  bytes_downloaded: number;
+  total_bytes: number;
+  percent: number;
+  speed_bytes_per_sec: number;
+  eta_seconds: number;
+  status: DownloadStatus;
+  error_message?: string;
+}
+
+export interface StorageUsageReport {
+  total_models_installed: number;
+  storage_used_bytes: number;
+  storage_used_mb: number;
+  storage_directory: string;
+}
+
+export interface ProviderHealth {
+  provider_id: string;
+  is_available: boolean;
+  latency_ms?: number;
+  message: string;
+}
+
+export interface ResourceSnapshot {
+  total_system_ram_mb: number;
+  available_ram_mb: number;
+  memory_ceiling_mb: number;
+  estimated_model_ram_mb: number;
+  cpu_cores: number;
+  active_inference_threads: number;
+  idle_seconds: number;
+  is_model_loaded: boolean;
+}
+
+export type RoutingMode = 'local_only' | 'cloud_only' | 'auto_hybrid';
+
+// --- 6. Application Configuration ---
 export type UiMode = 'fluent_desktop' | 'futuristic_hud';
 export type ThemeMode = 'dark' | 'light' | 'system';
 
@@ -149,7 +226,7 @@ export interface AppConfig {
   autoUnloadAiMinutes: number;
 }
 
-// --- 6. IPC Protocol Wrapping ---
+// --- 7. IPC Protocol Wrapping ---
 export interface IpcResponse<T> {
   success: boolean;
   data?: T;

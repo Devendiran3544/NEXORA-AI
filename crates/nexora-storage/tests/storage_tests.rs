@@ -63,3 +63,32 @@ fn test_storage_engine_conversations_and_encrypted_messages() {
         "All 4 cores are operating at nominal frequencies."
     );
 }
+
+#[test]
+fn test_conversation_lifecycle_listing_renaming_deletion() {
+    let key = [0x55u8; 32];
+    let engine = StorageEngine::in_memory(&key).expect("In-memory SQLite initialization");
+
+    engine
+        .create_conversation("c-01", "Initial Title", None, "llama-3.2")
+        .unwrap();
+    engine
+        .create_conversation("c-02", "Second Conversation", Some("openai"), "gpt-4o")
+        .unwrap();
+
+    let list = engine.list_conversations().unwrap();
+    assert_eq!(list.len(), 2);
+
+    engine.rename_conversation("c-01", "Updated Title").unwrap();
+    let updated_list = engine.list_conversations().unwrap();
+    let c1 = updated_list
+        .iter()
+        .find(|c| c.conversation_id == "c-01")
+        .unwrap();
+    assert_eq!(c1.title, "Updated Title");
+
+    engine.delete_conversation("c-02").unwrap();
+    let final_list = engine.list_conversations().unwrap();
+    assert_eq!(final_list.len(), 1);
+    assert_eq!(final_list[0].conversation_id, "c-01");
+}

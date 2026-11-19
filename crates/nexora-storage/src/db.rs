@@ -3,10 +3,22 @@ use crate::error::{StorageError, StorageResult};
 use crate::migrations::MigrationManager;
 use directories_next::ProjectDirs;
 use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tracing::info;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationSummary {
+    pub conversation_id: String,
+    pub title: String,
+    pub provider_id: Option<String>,
+    pub model_name: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub message_count: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct NewMessage<'a> {
@@ -178,6 +190,99 @@ impl StorageEngine {
             let text = String::from_utf8(decrypted_bytes)
                 .map_err(|e| StorageError::CryptoError(e.to_string()))?;
             decrypted_list.push((msg_id, sender, text));
+        }
+
+        Ok(decrypted_list)
+    }
+
+    pub fn list_conversations(&self) -> StorageResult<Vec<ConversationSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT c.conversation_id, c.title, c.provider_id, c.model_name,
+                   c.created_at, c.updated_at, COUNT(m.message_id) AS msg_count
+            FROM conversations c
+            LEFT JOIN messages m ON c.conversation_id = m.conversation_id
+            WHERE c.is_archived = 0
+            GROUP BY c.conversation_id
+            ORDER BY c.updated_at DESC
+            "#,
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            Ok(ConversationSummary {
+                conversation_id: row.get(0)?,
+                title: row.get(1)?,
+                provider_id: row.get(2)?,
+                model_name: row.get(3)?,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+                message_count: row.get(6)?,
+            })
+        })?;
+
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r?);
+        }
+        Ok(list)
+    }
+
+    pub fn delete_conversation(&self, conversation_id: &str) -> StorageResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM conversations WHERE conversation_id = ?1",
+            params![conversation_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_conversation(&self, conversation_id: &str, new_title: &str) -> StorageResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE conversations SET title = ?1, updated_at = datetime('now', 'utc') WHERE conversation_id = ?2",
+            params![new_title, conversation_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn read_messages_detailed(
+        &self,
+        conversation_id: &str,
+    ) -> StorageResult<Vec<(String, String, String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT message_id, sender_type, content_encrypted, nonce, created_at
+            FROM messages
+            WHERE conversation_id = ?1
+            ORDER BY created_at ASC
+            "#,
+        )?;
+
+        let rows = stmt.query_map(params![conversation_id], |row| {
+            let msg_id: String = row.get(0)?;
+            let sender: String = row.get(1)?;
+            let encrypted: Vec<u8> = row.get(2)?;
+            let nonce_vec: Vec<u8> = row.get(3)?;
+            let created_at: String = row.get(4)?;
+            Ok((msg_id, sender, encrypted, nonce_vec, created_at))
+        })?;
+
+        let mut decrypted_list = Vec::new();
+        for r in rows {
+            let (msg_id, sender, encrypted, nonce_vec, created_at) = r?;
+            if nonce_vec.len() != 12 {
+                return Err(StorageError::CryptoError(
+                    "Invalid nonce length".to_string(),
+                ));
+            }
+            let mut nonce = [0u8; 12];
+            nonce.copy_from_slice(&nonce_vec);
+            let decrypted_bytes = self.crypto.decrypt(&encrypted, &nonce)?;
+            let text = String::from_utf8(decrypted_bytes)
+                .map_err(|e| StorageError::CryptoError(e.to_string()))?;
+            decrypted_list.push((msg_id, sender, text, created_at));
         }
 
         Ok(decrypted_list)

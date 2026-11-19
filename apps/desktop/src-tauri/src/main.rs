@@ -4,7 +4,7 @@
 mod commands;
 
 use commands::*;
-use nexora_ai::AiOrchestrator;
+use nexora_ai::{AiOrchestrator, SidecarProcessManager};
 use nexora_core::{CoreEngine, EventBus};
 use nexora_modules::{async_trait, ModuleManifest, ModuleRegistry, ModuleUiConfig, NexoraModule};
 use nexora_security::{AuditLogger, Capability, PermissionGuard};
@@ -149,6 +149,10 @@ async fn main() {
     let permissions = Arc::new(PermissionGuard::default());
     let audit = Arc::new(AuditLogger::new());
     let orchestrator = Arc::new(AiOrchestrator::new());
+    let sidecar = Arc::new(SidecarProcessManager::new(
+        8080,
+        orchestrator.local_provider(),
+    ));
     let event_bus = EventBus::default();
 
     let modules = Arc::new(ModuleRegistry::new(event_bus, permissions.clone()));
@@ -170,6 +174,7 @@ async fn main() {
         modules,
         audit,
         permissions,
+        sidecar,
     };
 
     tauri::Builder::default()
@@ -183,6 +188,22 @@ async fn main() {
             store_credential,
             check_credential_status,
             send_ai_prompt,
+            list_conversations,
+            create_conversation,
+            delete_conversation,
+            rename_conversation,
+            get_conversation_messages,
+            export_conversation,
+            list_models,
+            set_active_model,
+            remove_model,
+            get_storage_usage,
+            get_routing_mode,
+            set_routing_mode,
+            check_providers_health,
+            get_resource_snapshot,
+            start_local_sidecar,
+            stop_local_sidecar,
         ])
         .run(tauri::generate_context!())
         .expect("Error while running NEXORA AI desktop application");

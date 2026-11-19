@@ -1,15 +1,38 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { IpcClient } from '../services/ipcClient';
-import { KeyRound, Cpu, Check, Lock, Save } from 'lucide-react';
+import { RoutingMode } from '@nexora/shared-types';
+import {
+  KeyRound,
+  Cpu,
+  Check,
+  Lock,
+  Save,
+  Shield,
+  Layers,
+  Sparkles,
+  Cloud,
+  Clock,
+  EyeOff,
+} from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
-  const { config, updateConfig } = useAppStore();
+  const {
+    config,
+    updateConfig,
+    routingMode,
+    updateRoutingMode,
+    loadRoutingMode,
+  } = useAppStore();
 
   const [provider, setProvider] = useState<'openai' | 'anthropic' | 'gemini'>('openai');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
+
+  useEffect(() => {
+    loadRoutingMode();
+  }, [loadRoutingMode]);
 
   if (!config) {
     return <div className="p-6 text-sm text-slate-400">Loading settings...</div>;
@@ -30,16 +53,91 @@ export const SettingsView: React.FC = () => {
     }
   };
 
+  const handleRoutingChange = async (mode: RoutingMode) => {
+    await updateRoutingMode(mode);
+  };
+
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-4xl">
       <div>
-        <h2 className="text-xl font-bold text-white">Platform Settings & Security Vault</h2>
+        <h2 className="text-xl font-bold text-white">Platform Settings & Intelligence Router</h2>
         <p className="text-xs text-fluent-muted">
-          Configure hardware boundaries, AI routing, and Windows Credential Manager storage.
+          Configure hardware boundaries, hybrid AI routing policies, and Windows Credential Manager vault.
         </p>
       </div>
 
-      {/* Hardware Limits (Tuned for AMD 3300U) */}
+      {/* Intelligent AI Router Configuration */}
+      <div className="acrylic-card rounded-2xl p-6 border border-white/10 space-y-4">
+        <div className="flex items-center space-x-3 text-slate-100 font-semibold text-sm border-b border-white/5 pb-3">
+          <Layers className="w-4 h-4 text-cyan-400" />
+          <span>Intelligent AI Router Policies</span>
+        </div>
+
+        <p className="text-xs text-slate-300 leading-relaxed">
+          Select how NEXORA AI balances local hardware privacy against frontier cloud capabilities.
+        </p>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Local Only */}
+          <button
+            type="button"
+            onClick={() => handleRoutingChange('local_only')}
+            className={`p-4 rounded-xl border text-left transition-all ${
+              routingMode === 'local_only'
+                ? 'bg-emerald-500/20 border-emerald-500/60 shadow-lg shadow-emerald-500/10'
+                : 'bg-white/5 border-white/10 hover:bg-white/10'
+            }`}
+          >
+            <div className="flex items-center space-x-2 text-emerald-400 font-bold text-xs uppercase mb-1">
+              <Shield className="w-4 h-4" />
+              <span>Local Only</span>
+            </div>
+            <p className="text-[11px] text-slate-300 leading-snug">
+              100% Offline & air-gapped. Zero data leaves your PC. Strict privacy guaranteed.
+            </p>
+          </button>
+
+          {/* Auto Hybrid */}
+          <button
+            type="button"
+            onClick={() => handleRoutingChange('auto_hybrid')}
+            className={`p-4 rounded-xl border text-left transition-all ${
+              routingMode === 'auto_hybrid'
+                ? 'bg-blue-600/20 border-blue-500/60 shadow-lg shadow-blue-500/10'
+                : 'bg-white/5 border-white/10 hover:bg-white/10'
+            }`}
+          >
+            <div className="flex items-center space-x-2 text-cyan-400 font-bold text-xs uppercase mb-1">
+              <Sparkles className="w-4 h-4" />
+              <span>Auto-Hybrid</span>
+            </div>
+            <p className="text-[11px] text-slate-300 leading-snug">
+              Smart decision tree. Uses local models for general tasks, and cloud for heavy code or deep reasoning.
+            </p>
+          </button>
+
+          {/* Cloud Only */}
+          <button
+            type="button"
+            onClick={() => handleRoutingChange('cloud_only')}
+            className={`p-4 rounded-xl border text-left transition-all ${
+              routingMode === 'cloud_only'
+                ? 'bg-purple-600/20 border-purple-500/60 shadow-lg shadow-purple-500/10'
+                : 'bg-white/5 border-white/10 hover:bg-white/10'
+            }`}
+          >
+            <div className="flex items-center space-x-2 text-purple-400 font-bold text-xs uppercase mb-1">
+              <Cloud className="w-4 h-4" />
+              <span>Cloud Only</span>
+            </div>
+            <p className="text-[11px] text-slate-300 leading-snug">
+              Maximum intelligence. Direct queries to OpenAI, Anthropic, or Google Gemini.
+            </p>
+          </button>
+        </div>
+      </div>
+
+      {/* Hardware Governance (AMD Ryzen 3 3300U profile) */}
       <div className="acrylic-card rounded-2xl p-6 border border-white/10 space-y-5">
         <div className="flex items-center space-x-3 text-slate-100 font-semibold text-sm border-b border-white/5 pb-3">
           <Cpu className="w-4 h-4 text-cyan-400" />
@@ -50,7 +148,9 @@ export const SettingsView: React.FC = () => {
           <div className="space-y-2">
             <div className="flex justify-between text-xs">
               <span className="text-slate-300 font-medium">Inference Thread Ceiling</span>
-              <span className="text-cyan-400 font-mono font-bold">{config.maxCpuInferenceThreads} Threads</span>
+              <span className="text-cyan-400 font-mono font-bold">
+                {config.maxCpuInferenceThreads} Threads
+              </span>
             </div>
             <input
               type="range"
@@ -61,7 +161,7 @@ export const SettingsView: React.FC = () => {
               className="w-full accent-cyan-400"
             />
             <p className="text-[11px] text-slate-400">
-              Capped at 3 to preserve Core 0 for OS audio, mouse, and WebView2 responsiveness.
+              Clamped at 3 to preserve Core 0 for OS audio, mouse, and WebView2 responsiveness.
             </p>
           </div>
 
@@ -73,7 +173,7 @@ export const SettingsView: React.FC = () => {
             <input
               type="range"
               min="512"
-              max="4096"
+              max="3072"
               step="256"
               value={config.memoryCeilingMb}
               onChange={(e) => updateConfig({ memoryCeilingMb: Number(e.target.value) })}
@@ -87,7 +187,32 @@ export const SettingsView: React.FC = () => {
 
         <div className="pt-2 border-t border-white/5 flex items-center justify-between">
           <div className="space-y-0.5">
-            <span className="text-xs font-medium text-slate-200">Enforce Offline-Only Mode</span>
+            <div className="flex items-center space-x-1.5 text-xs font-medium text-slate-200">
+              <Clock className="w-3.5 h-3.5 text-slate-400" />
+              <span>Model Auto-Unload Timeout</span>
+            </div>
+            <p className="text-[11px] text-fluent-muted">
+              Releases RAM when no prompt has been received after specified duration.
+            </p>
+          </div>
+          <select
+            value={config.autoUnloadAiMinutes}
+            onChange={(e) => updateConfig({ autoUnloadAiMinutes: Number(e.target.value) })}
+            className="bg-fluent-surface/80 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500"
+          >
+            <option value="2">2 minutes</option>
+            <option value="5">5 minutes (Default)</option>
+            <option value="10">10 minutes</option>
+            <option value="30">30 minutes</option>
+          </select>
+        </div>
+
+        <div className="pt-2 border-t border-white/5 flex items-center justify-between">
+          <div className="space-y-0.5">
+            <div className="flex items-center space-x-1.5 text-xs font-medium text-slate-200">
+              <EyeOff className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Enforce Offline-Only Mode</span>
+            </div>
             <p className="text-[11px] text-fluent-muted">
               Completely disables external network egress and routes exclusively to local models.
             </p>

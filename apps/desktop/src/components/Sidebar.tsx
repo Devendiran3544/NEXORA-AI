@@ -1,6 +1,6 @@
 import React from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { LayoutDashboard, Layers, MessageSquare, Settings } from 'lucide-react';
+import { LayoutDashboard, Layers, MessageSquare, Settings, Cpu } from 'lucide-react';
 
 export const Sidebar: React.FC = () => {
   const { activeTab, setActiveTab } = useAppStore();
@@ -8,6 +8,7 @@ export const Sidebar: React.FC = () => {
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'chat', label: 'AI Workspace', icon: MessageSquare },
+    { id: 'models', label: 'Model Manager', icon: Cpu },
     { id: 'modules', label: 'Module Hub', icon: Layers },
     { id: 'settings', label: 'Settings', icon: Settings },
   ] as const;
@@ -41,7 +42,7 @@ export const Sidebar: React.FC = () => {
           <span>Offline Guard: Active</span>
         </div>
         <p className="text-[10px] text-slate-500 leading-tight">
-          Local operations remain within hardware boundaries.
+          Local models execute within hardware boundaries.
         </p>
       </div>
     </aside>

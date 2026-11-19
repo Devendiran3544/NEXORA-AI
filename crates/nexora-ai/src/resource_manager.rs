@@ -1,0 +1,144 @@
+use crate::error::{AiError, AiResult};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+use tokio::sync::{watch, RwLock};
+use tracing::{info, warn};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceSnapshot {
+    pub total_system_ram_mb: usize,
+    pub available_ram_mb: usize,
+    pub memory_ceiling_mb: usize,
+    pub estimated_model_ram_mb: usize,
+    pub cpu_cores: usize,
+    pub active_inference_threads: usize,
+    pub idle_seconds: u64,
+    pub is_model_loaded: bool,
+}
+
+pub struct ResourceManager {
+    memory_ceiling_mb: AtomicUsize,
+    max_cpu_threads: AtomicUsize,
+    last_activity: RwLock<Instant>,
+    loaded_model_ram_mb: AtomicUsize,
+    cancellation_registry: RwLock<HashMap<String, watch::Sender<bool>>>,
+}
+
+impl ResourceManager {
+    pub fn new(memory_ceiling_mb: usize, max_threads: usize) -> Self {
+        let cpu_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+
+        // Clamp threads so at least 1 core is preserved for OS / UI responsivity
+        let clamped_threads = if max_threads == 0 {
+            (cpu_count.saturating_sub(1)).max(1)
+        } else {
+            max_threads.min((cpu_count.saturating_sub(1)).max(1))
+        };
+
+        Self {
+            memory_ceiling_mb: AtomicUsize::new(memory_ceiling_mb.max(512)),
+            max_cpu_threads: AtomicUsize::new(clamped_threads),
+            last_activity: RwLock::new(Instant::now()),
+            loaded_model_ram_mb: AtomicUsize::new(0),
+            cancellation_registry: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn set_memory_ceiling(&self, mb: usize) {
+        self.memory_ceiling_mb.store(mb.max(512), Ordering::SeqCst);
+    }
+
+    pub fn get_memory_ceiling(&self) -> usize {
+        self.memory_ceiling_mb.load(Ordering::SeqCst)
+    }
+
+    pub fn get_recommended_threads(&self) -> usize {
+        self.max_cpu_threads.load(Ordering::SeqCst)
+    }
+
+    pub async fn touch_activity(&self) {
+        let mut act = self.last_activity.write().await;
+        *act = Instant::now();
+    }
+
+    pub async fn idle_seconds(&self) -> u64 {
+        let act = self.last_activity.read().await;
+        act.elapsed().as_secs()
+    }
+
+    pub async fn should_auto_unload(&self, timeout_minutes: usize) -> bool {
+        if self.loaded_model_ram_mb.load(Ordering::SeqCst) == 0 {
+            return false;
+        }
+        let idle_secs = self.idle_seconds().await;
+        let timeout_secs = (timeout_minutes as u64) * 60;
+        idle_secs >= timeout_secs
+    }
+
+    pub fn record_model_loaded(&self, ram_mb: usize) {
+        self.loaded_model_ram_mb.store(ram_mb, Ordering::SeqCst);
+    }
+
+    pub fn record_model_unloaded(&self) {
+        self.loaded_model_ram_mb.store(0, Ordering::SeqCst);
+    }
+
+    pub fn validate_model_loading_headroom(
+        &self,
+        required_ram_mb: usize,
+        available_ram_mb: usize,
+    ) -> AiResult<()> {
+        let ceiling = self.memory_ceiling_mb.load(Ordering::SeqCst);
+
+        if required_ram_mb > ceiling {
+            return Err(AiError::ResourceConstraint(format!(
+                "Model requires {} MB RAM, which exceeds the configured application memory ceiling of {} MB.",
+                required_ram_mb, ceiling
+            )));
+        }
+
+        // Must leave at least 400 MB headroom in system RAM
+        if available_ram_mb < required_ram_mb + 400 {
+            return Err(AiError::ResourceConstraint(format!(
+                "Insufficient system RAM: Model requires {} MB, but only {} MB available (400 MB system buffer required).",
+                required_ram_mb, available_ram_mb
+            )));
+        }
+
+        Ok(())
+    }
+
+    pub async fn create_cancellation_handle(&self, request_id: &str) -> watch::Receiver<bool> {
+        let (tx, rx) = watch::channel(false);
+        let mut reg = self.cancellation_registry.write().await;
+        reg.insert(request_id.to_string(), tx);
+        rx
+    }
+
+    pub async fn cancel_request(&self, request_id: &str) -> bool {
+        let mut reg = self.cancellation_registry.write().await;
+        if let Some(tx) = reg.remove(request_id) {
+            let _ = tx.send(true);
+            info!("Inference request '{}' cancelled by user", request_id);
+            true
+        } else {
+            warn!("No active request found with id '{}' to cancel", request_id);
+            false
+        }
+    }
+
+    pub async fn cleanup_request(&self, request_id: &str) {
+        let mut reg = self.cancellation_registry.write().await;
+        reg.remove(request_id);
+    }
+}
+
+impl Default for ResourceManager {
+    fn default() -> Self {
+        Self::new(1500, 3)
+    }
+}

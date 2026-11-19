@@ -91,6 +91,13 @@ impl MigrationManager {
                     updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
                 );
 
+                -- Seed default supported AI providers
+                INSERT OR IGNORE INTO ai_providers (provider_id, provider_type, name, endpoint_url) VALUES
+                ('local_sidecar', 'local', 'NEXORA Edge Engine', 'http://127.0.0.1:8080'),
+                ('openai', 'cloud', 'OpenAI', 'https://api.openai.com/v1'),
+                ('gemini', 'cloud', 'Google Gemini', 'https://generativelanguage.googleapis.com'),
+                ('anthropic', 'cloud', 'Anthropic Claude', 'https://api.anthropic.com/v1');
+
                 -- Conversations Table
                 CREATE TABLE IF NOT EXISTS conversations (
                     conversation_id TEXT PRIMARY KEY,

@@ -1,8 +1,11 @@
-use nexora_ai::{AiOrchestrator, ChatMessage, CompletionRequest};
+use nexora_ai::{
+    AiOrchestrator, ChatMessage, CompletionRequest, ContextManager, ExportFormat, ModelMetadata,
+    ProviderHealth, ResourceSnapshot, RoutingMode, SidecarProcessManager, StorageUsageReport,
+};
 use nexora_core::{AppConfig, CoreEngine, HardwareWatchdog, SystemHealth};
 use nexora_modules::{ModuleRegistry, ModuleSummary};
 use nexora_security::{AuditLogger, Capability, CredentialVault, InputValidator, PermissionGuard};
-use nexora_storage::{NewMessage, StorageEngine};
+use nexora_storage::{ConversationSummary, NewMessage, StorageEngine};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::State;
@@ -29,7 +32,12 @@ pub struct AppState {
     pub modules: Arc<ModuleRegistry>,
     pub audit: Arc<AuditLogger>,
     pub permissions: Arc<PermissionGuard>,
+    pub sidecar: Arc<SidecarProcessManager>,
 }
+
+// ============================================================================
+// Core & System Commands
+// ============================================================================
 
 #[tauri::command]
 pub async fn get_system_health(
@@ -151,6 +159,10 @@ pub async fn toggle_module(
     }
 }
 
+// ============================================================================
+// Credential Commands
+// ============================================================================
+
 #[tauri::command]
 pub async fn store_credential(
     state: State<'_, AppState>,
@@ -172,7 +184,6 @@ pub async fn store_credential(
         });
     }
 
-    // Validate provider_id
     if let Err(err) = InputValidator::validate_identifier(&provider_id) {
         return Ok(IpcResponse {
             success: false,
@@ -248,11 +259,16 @@ pub async fn check_credential_status(
     })
 }
 
+// ============================================================================
+// AI Prompt & Inference Commands
+// ============================================================================
+
 #[tauri::command]
 pub async fn send_ai_prompt(
     state: State<'_, AppState>,
     prompt: String,
     model: Option<String>,
+    conversation_id: Option<String>,
 ) -> Result<IpcResponse<serde_json::Value>, String> {
     if let Err(err) = state
         .permissions
@@ -269,7 +285,6 @@ pub async fn send_ai_prompt(
         });
     }
 
-    // Strict input validation
     if let Err(err) = InputValidator::validate_prompt(&prompt) {
         return Ok(IpcResponse {
             success: false,
@@ -282,26 +297,62 @@ pub async fn send_ai_prompt(
         });
     }
 
+    let conv_id = conversation_id.unwrap_or_else(|| "default-conv".to_string());
+
+    // 1. Persist user prompt in encrypted local SQLite database
+    let user_msg_id = format!("usr-{}", uuid::Uuid::new_v4());
+    let _ = state.storage.insert_message(&NewMessage {
+        message_id: &user_msg_id,
+        conversation_id: &conv_id,
+        sender_type: "user",
+        plaintext_content: &prompt,
+        tokens_in: prompt.len() as i64 / 4,
+        tokens_out: 0,
+        latency_ms: 0,
+    });
+
+    // 2. Fetch history and build sliding context window
+    let history = state.storage.read_messages(&conv_id).unwrap_or_default();
+    let chat_messages: Vec<ChatMessage> = history
+        .into_iter()
+        .map(|(_, sender, content)| ChatMessage {
+            role: sender,
+            content,
+        })
+        .collect();
+
+    let fitted_messages =
+        ContextManager::fit_context(&chat_messages, 4096, 512).unwrap_or(chat_messages);
+
     let request = CompletionRequest {
-        model: model.unwrap_or_else(|| "SmolLM2-1.7B-Instruct-Q4".to_string()),
-        messages: vec![ChatMessage {
-            role: "user".to_string(),
-            content: prompt.clone(),
-        }],
+        model: model.unwrap_or_else(|| "default".to_string()),
+        messages: fitted_messages,
         temperature: Some(0.7),
         max_tokens: Some(512),
         stream: false,
     };
 
-    let _start_time = std::time::Instant::now();
-    match state.orchestrator.execute_completion(request).await {
-        Ok(resp) => {
-            let msg_id = format!("msg-{}", uuid::Uuid::new_v4());
-            let conv_id = "default-conv".to_string();
+    let engine = state.engine.lock().await;
+    let offline_only = engine.config().offline_only_mode;
+    drop(engine);
 
-            // Store message in encrypted local database
+    // Get hardware telemetry for dynamic resource routing
+    let (ram_free_mb, cpu_pct) = match HardwareWatchdog::snapshot(2, true) {
+        Ok(h) => (h.memory.free_mb as usize, h.cpu.usage_pct),
+        Err(_) => (4000, 10.0),
+    };
+
+    match state
+        .orchestrator
+        .execute_routed_completion(request, offline_only, true, ram_free_mb, cpu_pct)
+        .await
+    {
+        Ok((resp, decision)) => {
+            let ast_msg_id = format!("ast-{}", uuid::Uuid::new_v4());
+
+            // Persist assistant response in encrypted vault
             let _ = state.storage.insert_message(&NewMessage {
-                message_id: &msg_id,
+                message_id: &ast_msg_id,
                 conversation_id: &conv_id,
                 sender_type: "assistant",
                 plaintext_content: &resp.content,
@@ -313,16 +364,19 @@ pub async fn send_ai_prompt(
             let _ = state.audit.record(
                 "NEXORA_CORE",
                 "AI_INFERENCE",
-                &format!("model:{}", resp.model),
+                &format!(
+                    "provider:{}|model:{}",
+                    decision.selected_provider_id, resp.model
+                ),
                 "SUCCESS",
                 &format!(
-                    "{{\"latency_ms\":{},\"tokens\":{}}}",
-                    resp.latency_ms, resp.completion_tokens
+                    "{{\"latency_ms\":{},\"tokens\":{},\"is_local\":{}}}",
+                    resp.latency_ms, resp.completion_tokens, decision.is_local
                 ),
             );
 
             let val = serde_json::json!({
-                "id": msg_id,
+                "id": ast_msg_id,
                 "conversationId": conv_id,
                 "role": "assistant",
                 "content": resp.content,
@@ -330,6 +384,13 @@ pub async fn send_ai_prompt(
                 "tokensIn": resp.prompt_tokens,
                 "tokensOut": resp.completion_tokens,
                 "latencyMs": resp.latency_ms,
+                "routing": {
+                    "provider": decision.selected_provider_id,
+                    "model": decision.model,
+                    "reason": decision.reason,
+                    "isLocal": decision.is_local,
+                    "privacyEnforced": decision.privacy_enforced
+                }
             });
 
             Ok(IpcResponse {
@@ -338,24 +399,388 @@ pub async fn send_ai_prompt(
                 error: None,
             })
         }
-        Err(err) => {
-            let _ = state.audit.record(
-                "NEXORA_CORE",
-                "AI_INFERENCE",
-                "provider",
-                "FAILURE",
-                &format!("{{\"error\":\"{}\"}}", err),
-            );
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "INFERENCE_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
 
+// ============================================================================
+// Conversation Management Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn list_conversations(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<ConversationSummary>>, String> {
+    match state.storage.list_conversations() {
+        Ok(list) => Ok(IpcResponse {
+            success: true,
+            data: Some(list),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "DATABASE_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn create_conversation(
+    state: State<'_, AppState>,
+    title: String,
+    model: Option<String>,
+) -> Result<IpcResponse<String>, String> {
+    let conv_id = format!("conv-{}", uuid::Uuid::new_v4());
+    let model_name = model.unwrap_or_else(|| "SmolLM2-1.7B-Instruct-Q4".to_string());
+
+    match state
+        .storage
+        .create_conversation(&conv_id, &title, None, &model_name)
+    {
+        Ok(_) => Ok(IpcResponse {
+            success: true,
+            data: Some(conv_id),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "CONVERSATION_CREATE_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn delete_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<IpcResponse<()>, String> {
+    match state.storage.delete_conversation(&conversation_id) {
+        Ok(_) => Ok(IpcResponse {
+            success: true,
+            data: Some(()),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "DELETE_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn rename_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    new_title: String,
+) -> Result<IpcResponse<()>, String> {
+    match state
+        .storage
+        .rename_conversation(&conversation_id, &new_title)
+    {
+        Ok(_) => Ok(IpcResponse {
+            success: true,
+            data: Some(()),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "RENAME_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn get_conversation_messages(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<IpcResponse<Vec<serde_json::Value>>, String> {
+    match state.storage.read_messages_detailed(&conversation_id) {
+        Ok(msgs) => {
+            let list = msgs
+                .into_iter()
+                .map(|(id, sender, content, time)| {
+                    serde_json::json!({
+                        "id": id,
+                        "conversationId": conversation_id,
+                        "role": sender,
+                        "content": content,
+                        "timestampUtc": time,
+                    })
+                })
+                .collect();
             Ok(IpcResponse {
-                success: false,
-                data: None,
-                error: Some(IpcError {
-                    code: "INFERENCE_FAILED".to_string(),
-                    message: err.to_string(),
-                    details: None,
-                }),
+                success: true,
+                data: Some(list),
+                error: None,
             })
         }
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "READ_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn export_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    format: String,
+) -> Result<IpcResponse<String>, String> {
+    let msgs = state
+        .storage
+        .read_messages_detailed(&conversation_id)
+        .unwrap_or_default();
+    let export_fmt = if format.to_lowercase() == "json" {
+        ExportFormat::Json
+    } else {
+        ExportFormat::Markdown
+    };
+
+    let exported = ContextManager::export_conversation(&conversation_id, &msgs, export_fmt);
+    Ok(IpcResponse {
+        success: true,
+        data: Some(exported),
+        error: None,
+    })
+}
+
+// ============================================================================
+// Model Manager Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn list_models(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<ModelMetadata>>, String> {
+    let list = state.orchestrator.model_manager().list_models().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(list),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn set_active_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<IpcResponse<()>, String> {
+    match state
+        .orchestrator
+        .model_manager()
+        .set_active_model(&model_id)
+        .await
+    {
+        Ok(_) => Ok(IpcResponse {
+            success: true,
+            data: Some(()),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "MODEL_ACTIVATION_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn remove_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<IpcResponse<()>, String> {
+    match state
+        .orchestrator
+        .model_manager()
+        .remove_model(&model_id)
+        .await
+    {
+        Ok(_) => Ok(IpcResponse {
+            success: true,
+            data: Some(()),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "MODEL_REMOVAL_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn get_storage_usage(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<StorageUsageReport>, String> {
+    let usage = state.orchestrator.model_manager().get_storage_usage().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(usage),
+        error: None,
+    })
+}
+
+// ============================================================================
+// Routing & Resource Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn get_routing_mode(state: State<'_, AppState>) -> Result<IpcResponse<String>, String> {
+    let mode = state.orchestrator.get_routing_mode().await;
+    let s = match mode {
+        RoutingMode::LocalOnly => "local_only",
+        RoutingMode::CloudOnly => "cloud_only",
+        RoutingMode::AutoHybrid => "auto_hybrid",
+    };
+    Ok(IpcResponse {
+        success: true,
+        data: Some(s.to_string()),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn set_routing_mode(
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<IpcResponse<()>, String> {
+    let routing = match mode.to_lowercase().as_str() {
+        "local_only" => RoutingMode::LocalOnly,
+        "cloud_only" => RoutingMode::CloudOnly,
+        _ => RoutingMode::AutoHybrid,
+    };
+    state.orchestrator.set_routing_mode(routing).await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(()),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn check_providers_health(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<ProviderHealth>>, String> {
+    let healths = state.orchestrator.check_all_providers().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(healths),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn get_resource_snapshot(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<ResourceSnapshot>, String> {
+    let (total_ram_mb, available_ram_mb, cpu_cores) = match HardwareWatchdog::snapshot(2, true) {
+        Ok(h) => (
+            h.memory.total_mb as usize,
+            h.memory.free_mb as usize,
+            h.cpu.core_count,
+        ),
+        Err(_) => (12288, 8000, 4),
+    };
+
+    let rm = state.orchestrator.resource_manager();
+    let idle_secs = rm.idle_seconds().await;
+
+    let snap = ResourceSnapshot {
+        total_system_ram_mb: total_ram_mb,
+        available_ram_mb,
+        memory_ceiling_mb: rm.get_memory_ceiling(),
+        estimated_model_ram_mb: 850,
+        cpu_cores,
+        active_inference_threads: rm.get_recommended_threads(),
+        idle_seconds: idle_secs,
+        is_model_loaded: state.sidecar.is_running(),
+    };
+
+    Ok(IpcResponse {
+        success: true,
+        data: Some(snap),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn start_local_sidecar(state: State<'_, AppState>) -> Result<IpcResponse<()>, String> {
+    match state.sidecar.start().await {
+        Ok(_) => Ok(IpcResponse {
+            success: true,
+            data: Some(()),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "SIDECAR_START_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn stop_local_sidecar(state: State<'_, AppState>) -> Result<IpcResponse<()>, String> {
+    match state.sidecar.stop().await {
+        Ok(_) => Ok(IpcResponse {
+            success: true,
+            data: Some(()),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "SIDECAR_STOP_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
     }
 }
