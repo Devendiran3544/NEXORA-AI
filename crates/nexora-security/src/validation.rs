@@ -13,6 +13,22 @@ impl InputValidator {
             ));
         }
 
+        // Disallow executable binary / script extensions
+        let lower = id.to_ascii_lowercase();
+        if lower.ends_with(".exe")
+            || lower.ends_with(".bat")
+            || lower.ends_with(".cmd")
+            || lower.ends_with(".com")
+            || lower.ends_with(".ps1")
+            || lower.ends_with(".vbs")
+            || lower.ends_with(".msi")
+            || lower.ends_with(".dll")
+        {
+            return Err(SecurityError::InputValidation(
+                "Identifier cannot end with executable extension".to_string(),
+            ));
+        }
+
         // Only alphanumeric, dot, underscore, dash
         if !id
             .chars()

@@ -26,12 +26,7 @@ fn test_storage_engine_conversations_and_encrypted_messages() {
 
     let conv_id = "test-conv-001";
     engine
-        .create_conversation(
-            conv_id,
-            "System Diagnostics",
-            Some("local_sidecar"),
-            "SmolLM2",
-        )
+        .create_conversation(conv_id, "System Diagnostics", None, "SmolLM2")
         .expect("Conversation creation succeeds");
 
     engine

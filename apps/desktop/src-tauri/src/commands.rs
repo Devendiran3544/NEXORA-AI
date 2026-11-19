@@ -248,7 +248,7 @@ pub async fn send_ai_prompt(
         stream: false,
     };
 
-    let start_time = std::time::Instant::now();
+    let _start_time = std::time::Instant::now();
     match state.orchestrator.execute_completion(request).await {
         Ok(resp) => {
             let msg_id = format!("msg-{}", uuid::Uuid::new_v4());

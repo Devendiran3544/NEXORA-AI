@@ -1,5 +1,5 @@
 use crate::error::{SecurityError, SecurityResult};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 pub struct CredentialVault;
 
@@ -60,7 +60,7 @@ impl CredentialVault {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Security::Credentials::{
-            CredFree, CredReadW, CRED_TYPE_GENERIC, PCREDENTIALW,
+            CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
         };
 
         let target_wide: Vec<u16> = OsStr::new(&Self::target_name(provider_id))
@@ -68,7 +68,7 @@ impl CredentialVault {
             .chain(std::iter::once(0))
             .collect();
 
-        let mut p_cred: PCREDENTIALW = std::ptr::null_mut();
+        let mut p_cred: *mut CREDENTIALW = std::ptr::null_mut();
 
         let success = unsafe { CredReadW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut p_cred) };
 

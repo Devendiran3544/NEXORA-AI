@@ -24,12 +24,7 @@ fn test_ipc_pipeline_defense_in_depth() {
 
     // 4. Persistence into Encrypted Vault
     storage
-        .create_conversation(
-            "c-01",
-            "Memory Diagnostics",
-            Some("local_sidecar"),
-            "SmolLM2",
-        )
+        .create_conversation("c-01", "Memory Diagnostics", None, "SmolLM2")
         .unwrap();
     storage
         .insert_message("m-01", "c-01", "user", prompt, 4, 0, 0)

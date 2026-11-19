@@ -6,7 +6,7 @@ mod commands;
 use commands::*;
 use nexora_ai::AiOrchestrator;
 use nexora_core::{CoreEngine, EventBus};
-use nexora_modules::{ModuleManifest, ModuleRegistry, ModuleState, ModuleUiConfig, NexoraModule};
+use nexora_modules::{async_trait, ModuleManifest, ModuleRegistry, ModuleUiConfig, NexoraModule};
 use nexora_security::{AuditLogger, Capability, PermissionGuard};
 use nexora_storage::StorageEngine;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ impl SystemIntelligenceModule {
     }
 }
 
-#[async_trait::async_trait]
+#[async_trait]
 impl NexoraModule for SystemIntelligenceModule {
     fn id(&self) -> &str {
         &self.manifest.id
@@ -101,7 +101,7 @@ impl DigitalMemoryModule {
     }
 }
 
-#[async_trait::async_trait]
+#[async_trait]
 impl NexoraModule for DigitalMemoryModule {
     fn id(&self) -> &str {
         &self.manifest.id
