@@ -8,6 +8,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tracing::info;
 
+#[derive(Debug, Clone)]
+pub struct NewMessage<'a> {
+    pub message_id: &'a str,
+    pub conversation_id: &'a str,
+    pub sender_type: &'a str,
+    pub plaintext_content: &'a str,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub latency_ms: i64,
+}
+
 pub struct StorageEngine {
     conn: Mutex<Connection>,
     crypto: StorageCrypto,
@@ -19,9 +30,18 @@ impl StorageEngine {
         let db_path = match custom_path {
             Some(p) => p,
             None => {
-                let base = ProjectDirs::from("com", "nexora", "NEXORA AI")
-                    .map(|d| d.data_dir().to_path_buf())
-                    .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\NEXORA AI\data"));
+                let base = if let Ok(dir) = std::env::var("NEXORA_DATA_DIR") {
+                    PathBuf::from(dir)
+                } else if let Some(dirs) = ProjectDirs::from("com", "nexora", "NEXORA AI") {
+                    let p = dirs.data_dir().to_path_buf();
+                    if fs::create_dir_all(&p).is_ok() {
+                        p
+                    } else {
+                        PathBuf::from(".nexora/data")
+                    }
+                } else {
+                    PathBuf::from(".nexora/data")
+                };
                 base.join("nexora_vault.db")
             }
         };
@@ -79,16 +99,7 @@ impl StorageEngine {
         Ok(())
     }
 
-    pub fn insert_message(
-        &self,
-        message_id: &str,
-        conversation_id: &str,
-        sender_type: &str,
-        plaintext_content: &str,
-        tokens_in: i64,
-        tokens_out: i64,
-        latency_ms: i64,
-    ) -> StorageResult<()> {
+    pub fn insert_message(&self, msg: &NewMessage<'_>) -> StorageResult<()> {
         // Cryptographically secure 12-byte (96-bit) nonce generated from OS CSPRNG
         let nonce_bytes: [u8; 12] = {
             let mut b = [0u8; 12];
@@ -99,7 +110,7 @@ impl StorageEngine {
 
         let encrypted = self
             .crypto
-            .encrypt(plaintext_content.as_bytes(), &nonce_bytes)?;
+            .encrypt(msg.plaintext_content.as_bytes(), &nonce_bytes)?;
 
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -111,21 +122,21 @@ impl StorageEngine {
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             "#,
             params![
-                message_id,
-                conversation_id,
-                sender_type,
+                msg.message_id,
+                msg.conversation_id,
+                msg.sender_type,
                 encrypted,
                 nonce_bytes.to_vec(),
-                tokens_in,
-                tokens_out,
-                latency_ms
+                msg.tokens_in,
+                msg.tokens_out,
+                msg.latency_ms
             ],
         )?;
 
         // Update conversation timestamp
         conn.execute(
             "UPDATE conversations SET updated_at = datetime('now', 'utc') WHERE conversation_id = ?1",
-            params![conversation_id],
+            params![msg.conversation_id],
         )?;
 
         Ok(())

@@ -1,8 +1,8 @@
 use nexora_ai::{AiOrchestrator, ChatMessage, CompletionRequest};
 use nexora_core::{AppConfig, CoreEngine, HardwareWatchdog, SystemHealth};
 use nexora_modules::{ModuleRegistry, ModuleSummary};
-use nexora_security::{AuditLogger, CredentialVault, InputValidator, PermissionGuard};
-use nexora_storage::StorageEngine;
+use nexora_security::{AuditLogger, Capability, CredentialVault, InputValidator, PermissionGuard};
+use nexora_storage::{NewMessage, StorageEngine};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::State;
@@ -35,6 +35,21 @@ pub struct AppState {
 pub async fn get_system_health(
     state: State<'_, AppState>,
 ) -> Result<IpcResponse<SystemHealth>, String> {
+    if let Err(err) = state
+        .permissions
+        .check("nexora.core", Capability::SystemTelemetryRead)
+    {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "PERMISSION_DENIED".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
     let mods = state.modules.list_modules().await;
     let active_count = mods
         .iter()
@@ -142,6 +157,21 @@ pub async fn store_credential(
     provider_id: String,
     api_key: String,
 ) -> Result<IpcResponse<()>, String> {
+    if let Err(err) = state
+        .permissions
+        .check("nexora.core", Capability::StorageWrite)
+    {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "PERMISSION_DENIED".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
     // Validate provider_id
     if let Err(err) = InputValidator::validate_identifier(&provider_id) {
         return Ok(IpcResponse {
@@ -224,6 +254,21 @@ pub async fn send_ai_prompt(
     prompt: String,
     model: Option<String>,
 ) -> Result<IpcResponse<serde_json::Value>, String> {
+    if let Err(err) = state
+        .permissions
+        .check("nexora.core", Capability::AiInferenceLocal)
+    {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "PERMISSION_DENIED".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
     // Strict input validation
     if let Err(err) = InputValidator::validate_prompt(&prompt) {
         return Ok(IpcResponse {
@@ -255,15 +300,15 @@ pub async fn send_ai_prompt(
             let conv_id = "default-conv".to_string();
 
             // Store message in encrypted local database
-            let _ = state.storage.insert_message(
-                &msg_id,
-                &conv_id,
-                "assistant",
-                &resp.content,
-                resp.prompt_tokens as i64,
-                resp.completion_tokens as i64,
-                resp.latency_ms as i64,
-            );
+            let _ = state.storage.insert_message(&NewMessage {
+                message_id: &msg_id,
+                conversation_id: &conv_id,
+                sender_type: "assistant",
+                plaintext_content: &resp.content,
+                tokens_in: resp.prompt_tokens as i64,
+                tokens_out: resp.completion_tokens as i64,
+                latency_ms: resp.latency_ms as i64,
+            });
 
             let _ = state.audit.record(
                 "NEXORA_CORE",

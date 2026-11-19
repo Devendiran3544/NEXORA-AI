@@ -1,6 +1,6 @@
 use crate::context::ModuleContext;
 use crate::error::{ModuleError, ModuleResult};
-use crate::manifest::{ModuleManifest, ModuleState, ModuleSummary};
+use crate::manifest::{ModuleState, ModuleSummary};
 use crate::module_trait::NexoraModule;
 use nexora_core::EventBus;
 use nexora_security::PermissionGuard;

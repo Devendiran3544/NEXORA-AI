@@ -77,9 +77,18 @@ pub struct ConfigManager {
 
 impl ConfigManager {
     pub fn new() -> Self {
-        let base_dir = ProjectDirs::from("com", "nexora", "NEXORA AI")
-            .map(|dirs| dirs.config_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\NEXORA AI"));
+        let base_dir = if let Ok(dir) = std::env::var("NEXORA_CONFIG_DIR") {
+            PathBuf::from(dir)
+        } else if let Some(dirs) = ProjectDirs::from("com", "nexora", "NEXORA AI") {
+            let p = dirs.config_dir().to_path_buf();
+            if fs::create_dir_all(&p).is_ok() {
+                p
+            } else {
+                PathBuf::from(".nexora/config")
+            }
+        } else {
+            PathBuf::from(".nexora/config")
+        };
 
         let config_path = base_dir.join("config.json");
         Self { config_path }
@@ -142,5 +151,11 @@ impl ConfigManager {
         fs::rename(&temp_path, &self.config_path)?;
         info!("Saved configuration to {:?}", self.config_path);
         Ok(())
+    }
+}
+
+impl Default for ConfigManager {
+    fn default() -> Self {
+        Self::new()
     }
 }

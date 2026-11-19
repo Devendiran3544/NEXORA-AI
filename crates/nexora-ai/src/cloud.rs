@@ -1,5 +1,5 @@
 use crate::error::{AiError, AiResult};
-use crate::provider::{ChatMessage, CompletionRequest, CompletionResponse, LlmProvider};
+use crate::provider::{CompletionRequest, CompletionResponse, LlmProvider};
 use async_trait::async_trait;
 use nexora_security::CredentialVault;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
@@ -119,6 +119,12 @@ impl AnthropicProvider {
                 .unwrap(),
             endpoint: "https://api.anthropic.com/v1/messages".to_string(),
         }
+    }
+}
+
+impl Default for AnthropicProvider {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

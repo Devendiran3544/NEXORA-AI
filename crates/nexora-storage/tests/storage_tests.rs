@@ -1,4 +1,4 @@
-use nexora_storage::{StorageCrypto, StorageEngine};
+use nexora_storage::{NewMessage, StorageCrypto, StorageEngine};
 
 #[test]
 fn test_aes_gcm_envelope_encryption() {
@@ -30,27 +30,27 @@ fn test_storage_engine_conversations_and_encrypted_messages() {
         .expect("Conversation creation succeeds");
 
     engine
-        .insert_message(
-            "msg-001",
-            conv_id,
-            "user",
-            "What is the CPU status?",
-            6,
-            0,
-            0,
-        )
+        .insert_message(&NewMessage {
+            message_id: "msg-001",
+            conversation_id: conv_id,
+            sender_type: "user",
+            plaintext_content: "What is the CPU status?",
+            tokens_in: 6,
+            tokens_out: 0,
+            latency_ms: 0,
+        })
         .expect("Insert user message");
 
     engine
-        .insert_message(
-            "msg-002",
-            conv_id,
-            "assistant",
-            "All 4 cores are operating at nominal frequencies.",
-            0,
-            9,
-            42,
-        )
+        .insert_message(&NewMessage {
+            message_id: "msg-002",
+            conversation_id: conv_id,
+            sender_type: "assistant",
+            plaintext_content: "All 4 cores are operating at nominal frequencies.",
+            tokens_in: 0,
+            tokens_out: 9,
+            latency_ms: 42,
+        })
         .expect("Insert assistant message");
 
     let messages = engine.read_messages(conv_id).expect("Read messages");

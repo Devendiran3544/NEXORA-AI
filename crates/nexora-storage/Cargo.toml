@@ -6,10 +6,8 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
-nexora-security = { path = "../nexora-security" }
 rusqlite.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 uuid.workspace = true

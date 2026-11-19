@@ -8,7 +8,6 @@ pub use error::{CoreError, CoreResult};
 pub use events::{CoreEvent, EventBus};
 pub use telemetry::{CpuTelemetry, HardwareWatchdog, MemoryTelemetry, SystemHealth};
 
-use std::sync::Arc;
 use tracing::info;
 
 pub struct CoreEngine {

@@ -1,4 +1,4 @@
-use crate::error::{StorageError, StorageResult};
+use crate::error::StorageResult;
 use rusqlite::Connection;
 use tracing::info;
 

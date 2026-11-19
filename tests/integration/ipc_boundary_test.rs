@@ -1,6 +1,6 @@
 use nexora_core::HardwareWatchdog;
 use nexora_security::{AuditLogger, Capability, InputValidator, PermissionGuard};
-use nexora_storage::StorageEngine;
+use nexora_storage::{NewMessage, StorageEngine};
 
 #[test]
 fn test_ipc_pipeline_defense_in_depth() {
@@ -27,21 +27,30 @@ fn test_ipc_pipeline_defense_in_depth() {
         .create_conversation("c-01", "Memory Diagnostics", None, "SmolLM2")
         .unwrap();
     storage
-        .insert_message("m-01", "c-01", "user", prompt, 4, 0, 0)
+        .insert_message(&NewMessage {
+            message_id: "m-01",
+            conversation_id: "c-01",
+            sender_type: "user",
+            plaintext_content: prompt,
+            tokens_in: 4,
+            tokens_out: 0,
+            latency_ms: 0,
+        })
         .unwrap();
+    let assistant_content = format!(
+        "Memory pressure is nominal: {}% load.",
+        telemetry.memory.pressure_pct
+    );
     storage
-        .insert_message(
-            "m-02",
-            "c-01",
-            "assistant",
-            &format!(
-                "Memory pressure is nominal: {}% load.",
-                telemetry.memory.pressure_pct
-            ),
-            0,
-            12,
-            15,
-        )
+        .insert_message(&NewMessage {
+            message_id: "m-02",
+            conversation_id: "c-01",
+            sender_type: "assistant",
+            plaintext_content: &assistant_content,
+            tokens_in: 0,
+            tokens_out: 12,
+            latency_ms: 15,
+        })
         .unwrap();
 
     // 5. Tamper-evident Audit Entry

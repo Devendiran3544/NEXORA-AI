@@ -2193,7 +2193,6 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -2207,7 +2206,6 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "uuid",
  "windows-sys 0.59.0",
 ]
@@ -2254,11 +2252,8 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror 1.0.69",
- "tracing",
- "uuid",
  "windows-sys 0.59.0",
  "zeroize",
 ]
@@ -2270,10 +2265,8 @@ dependencies = [
  "aes-gcm",
  "chrono",
  "directories-next",
- "nexora-security",
  "rusqlite",
  "serde",
- "serde_json",
  "thiserror 1.0.69",
  "tracing",
  "uuid",

@@ -27,6 +27,7 @@ ENV/
 models/cache/
 
 # Databases & Local state
+.nexora/
 *.db
 *.sqlite
 *.sqlite3

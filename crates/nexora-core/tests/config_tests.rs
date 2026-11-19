@@ -13,8 +13,10 @@ fn test_default_config_validity() {
 
 #[test]
 fn test_config_validation_bounds() {
-    let mut cfg = AppConfig::default();
-    cfg.max_cpu_inference_threads = 0;
+    let mut cfg = AppConfig {
+        max_cpu_inference_threads: 0,
+        ..Default::default()
+    };
     assert!(cfg.validate().is_err());
 
     cfg.max_cpu_inference_threads = 3;
