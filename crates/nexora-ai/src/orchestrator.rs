@@ -16,7 +16,10 @@ impl AiOrchestrator {
     pub fn new() -> Self {
         let mut map: HashMap<String, Arc<dyn LlmProvider>> = HashMap::new();
 
-        map.insert("local_sidecar".to_string(), Arc::new(LocalSidecarProvider::new(8080)));
+        map.insert(
+            "local_sidecar".to_string(),
+            Arc::new(LocalSidecarProvider::new(8080)),
+        );
         map.insert("openai".to_string(), Arc::new(OpenAiProvider::new(None)));
         map.insert("anthropic".to_string(), Arc::new(AnthropicProvider::new()));
 
@@ -44,7 +47,10 @@ impl AiOrchestrator {
         self.active_provider.read().await.clone()
     }
 
-    pub async fn execute_completion(&self, request: CompletionRequest) -> AiResult<CompletionResponse> {
+    pub async fn execute_completion(
+        &self,
+        request: CompletionRequest,
+    ) -> AiResult<CompletionResponse> {
         let active_id = self.get_active_provider_id().await;
         let providers = self.providers.read().await;
 

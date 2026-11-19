@@ -56,7 +56,9 @@ impl ModuleRegistry {
 
     pub async fn start_module(&self, id: &str) -> ModuleResult<()> {
         let mut map = self.entries.write().await;
-        let entry = map.get_mut(id).ok_or_else(|| ModuleError::NotFound(id.to_string()))?;
+        let entry = map
+            .get_mut(id)
+            .ok_or_else(|| ModuleError::NotFound(id.to_string()))?;
 
         if entry.state == ModuleState::Active {
             return Ok(());
@@ -82,7 +84,9 @@ impl ModuleRegistry {
 
     pub async fn stop_module(&self, id: &str) -> ModuleResult<()> {
         let mut map = self.entries.write().await;
-        let entry = map.get_mut(id).ok_or_else(|| ModuleError::NotFound(id.to_string()))?;
+        let entry = map
+            .get_mut(id)
+            .ok_or_else(|| ModuleError::NotFound(id.to_string()))?;
 
         if entry.state != ModuleState::Active {
             return Ok(());

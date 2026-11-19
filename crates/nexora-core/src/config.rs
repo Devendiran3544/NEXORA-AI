@@ -44,7 +44,7 @@ impl Default for AppConfig {
             offline_only_mode: false,
             active_provider_id: "local_sidecar".to_string(),
             max_cpu_inference_threads: 3, // Safe default for 4-core APU
-            memory_ceiling_mb: 1500,     // 1.5 GB memory pool limit
+            memory_ceiling_mb: 1500,      // 1.5 GB memory pool limit
             auto_unload_ai_minutes: 5,
         }
     }
@@ -95,7 +95,10 @@ impl ConfigManager {
 
     pub fn load_or_init(&self) -> CoreResult<AppConfig> {
         if !self.config_path.exists() {
-            info!("Config file not found, creating defaults at {:?}", self.config_path);
+            info!(
+                "Config file not found, creating defaults at {:?}",
+                self.config_path
+            );
             let default_cfg = AppConfig::default();
             self.save(&default_cfg)?;
             return Ok(default_cfg);
@@ -108,7 +111,10 @@ impl ConfigManager {
                 Ok(cfg)
             }
             Err(err) => {
-                warn!("Corrupted config file at {:?}: {}. Falling back to default", self.config_path, err);
+                warn!(
+                    "Corrupted config file at {:?}: {}. Falling back to default",
+                    self.config_path, err
+                );
                 let default_cfg = AppConfig::default();
                 self.save(&default_cfg)?;
                 Ok(default_cfg)

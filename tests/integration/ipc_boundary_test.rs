@@ -14,7 +14,9 @@ fn test_ipc_pipeline_defense_in_depth() {
     assert!(InputValidator::validate_prompt(prompt).is_ok());
 
     // 2. Permission Guard
-    assert!(guard.check("nexora.core", Capability::SystemTelemetryRead).is_ok());
+    assert!(guard
+        .check("nexora.core", Capability::SystemTelemetryRead)
+        .is_ok());
 
     // 3. Execution & Telemetry
     let telemetry = HardwareWatchdog::snapshot(2, true).unwrap();
@@ -22,7 +24,12 @@ fn test_ipc_pipeline_defense_in_depth() {
 
     // 4. Persistence into Encrypted Vault
     storage
-        .create_conversation("c-01", "Memory Diagnostics", Some("local_sidecar"), "SmolLM2")
+        .create_conversation(
+            "c-01",
+            "Memory Diagnostics",
+            Some("local_sidecar"),
+            "SmolLM2",
+        )
         .unwrap();
     storage
         .insert_message("m-01", "c-01", "user", prompt, 4, 0, 0)
@@ -32,7 +39,10 @@ fn test_ipc_pipeline_defense_in_depth() {
             "m-02",
             "c-01",
             "assistant",
-            &format!("Memory pressure is nominal: {}% load.", telemetry.memory.pressure_pct),
+            &format!(
+                "Memory pressure is nominal: {}% load.",
+                telemetry.memory.pressure_pct
+            ),
             0,
             12,
             15,
@@ -41,7 +51,13 @@ fn test_ipc_pipeline_defense_in_depth() {
 
     // 5. Tamper-evident Audit Entry
     let audit_entry = audit
-        .record("TEST_USER", "TELEMETRY_QUERY", "system:memory", "SUCCESS", "{}")
+        .record(
+            "TEST_USER",
+            "TELEMETRY_QUERY",
+            "system:memory",
+            "SUCCESS",
+            "{}",
+        )
         .unwrap();
     assert!(AuditLogger::verify_chain(&[audit_entry]).is_ok());
 

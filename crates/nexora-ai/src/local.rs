@@ -46,7 +46,10 @@ impl LlmProvider for LocalSidecarProvider {
 
     async fn complete(&self, request: CompletionRequest) -> AiResult<CompletionResponse> {
         let start = Instant::now();
-        info!("Sending local inference request to sidecar at {}", self.endpoint);
+        info!(
+            "Sending local inference request to sidecar at {}",
+            self.endpoint
+        );
 
         let body = serde_json::json!({
             "model": request.model,
@@ -55,15 +58,18 @@ impl LlmProvider for LocalSidecarProvider {
             "max_tokens": request.max_tokens.unwrap_or(1024),
         });
 
-        let resp = self.client
+        let resp = self
+            .client
             .post(&self.endpoint)
             .json(&body)
             .send()
             .await
-            .map_err(|e| AiError::LocalWorkerOffline(format!(
+            .map_err(|e| {
+                AiError::LocalWorkerOffline(format!(
                 "Local AI sidecar process unreachable: {}. Ensure AI microservice is initialized.",
                 e
-            )))?;
+            ))
+            })?;
 
         let status = resp.status().as_u16();
         if status != 200 {
@@ -83,7 +89,9 @@ impl LlmProvider for LocalSidecarProvider {
             .to_string();
 
         let prompt_tokens = resp_json["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as usize;
-        let completion_tokens = resp_json["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize;
+        let completion_tokens = resp_json["usage"]["completion_tokens"]
+            .as_u64()
+            .unwrap_or(0) as usize;
 
         Ok(CompletionResponse {
             content,

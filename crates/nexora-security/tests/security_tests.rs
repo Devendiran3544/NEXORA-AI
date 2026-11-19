@@ -1,6 +1,4 @@
-use nexora_security::{
-    AuditEntry, AuditLogger, Capability, InputValidator, PermissionGuard,
-};
+use nexora_security::{AuditEntry, AuditLogger, Capability, InputValidator, PermissionGuard};
 
 #[test]
 fn test_input_validation_prompt_rules() {
@@ -52,9 +50,15 @@ fn test_permission_guard_matrix() {
 fn test_tamper_evident_audit_log_chain() {
     let logger = AuditLogger::new();
 
-    let e1 = logger.record("USER", "LOGIN", "session", "SUCCESS", "{}").unwrap();
-    let e2 = logger.record("USER", "QUERY", "ai:smollm", "SUCCESS", "{}").unwrap();
-    let e3 = logger.record("SYSTEM", "CONFIG", "memory_ceiling", "SUCCESS", "{}").unwrap();
+    let e1 = logger
+        .record("USER", "LOGIN", "session", "SUCCESS", "{}")
+        .unwrap();
+    let e2 = logger
+        .record("USER", "QUERY", "ai:smollm", "SUCCESS", "{}")
+        .unwrap();
+    let e3 = logger
+        .record("SYSTEM", "CONFIG", "memory_ceiling", "SUCCESS", "{}")
+        .unwrap();
 
     let entries = vec![e1, e2.clone(), e3];
     assert!(AuditLogger::verify_chain(&entries).is_ok());
@@ -74,8 +78,18 @@ fn test_keyed_hmac_tamper_proofing() {
     let key = b"master_secure_dpapi_hmac_key_2026";
     let logger = AuditLogger::with_hmac_key(key);
 
-    let e1 = logger.record("USER", "AUTH", "wincred", "SUCCESS", "{}").unwrap();
-    let e2 = logger.record("USER", "SETTING_UPDATE", "threads", "SUCCESS", "{\"threads\":3}").unwrap();
+    let e1 = logger
+        .record("USER", "AUTH", "wincred", "SUCCESS", "{}")
+        .unwrap();
+    let e2 = logger
+        .record(
+            "USER",
+            "SETTING_UPDATE",
+            "threads",
+            "SUCCESS",
+            "{\"threads\":3}",
+        )
+        .unwrap();
 
     let entries = vec![e1, e2];
     // Correct key verifies successfully

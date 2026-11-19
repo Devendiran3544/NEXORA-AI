@@ -63,7 +63,8 @@ impl LlmProvider for OpenAiProvider {
         let start = Instant::now();
         info!("Dispatching inference to OpenAI model {}", request.model);
 
-        let resp = self.client
+        let resp = self
+            .client
             .post(&self.endpoint)
             .headers(headers)
             .json(&body)
@@ -88,7 +89,9 @@ impl LlmProvider for OpenAiProvider {
             .to_string();
 
         let prompt_tokens = resp_json["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as usize;
-        let completion_tokens = resp_json["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize;
+        let completion_tokens = resp_json["usage"]["completion_tokens"]
+            .as_u64()
+            .unwrap_or(0) as usize;
 
         Ok(CompletionResponse {
             content,
@@ -139,7 +142,10 @@ impl LlmProvider for AnthropicProvider {
 
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        headers.insert("x-api-key", HeaderValue::from_str(&api_key).map_err(|e| AiError::Validation(e.to_string()))?);
+        headers.insert(
+            "x-api-key",
+            HeaderValue::from_str(&api_key).map_err(|e| AiError::Validation(e.to_string()))?,
+        );
         headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
 
         let body = json!({
@@ -150,18 +156,30 @@ impl LlmProvider for AnthropicProvider {
         });
 
         let start = Instant::now();
-        let resp = self.client.post(&self.endpoint).headers(headers).json(&body).send().await?;
+        let resp = self
+            .client
+            .post(&self.endpoint)
+            .headers(headers)
+            .json(&body)
+            .send()
+            .await?;
 
         let status = resp.status().as_u16();
         if status != 200 {
             let error_text = resp.text().await.unwrap_or_default();
-            return Err(AiError::ProviderApi { status, message: error_text });
+            return Err(AiError::ProviderApi {
+                status,
+                message: error_text,
+            });
         }
 
         let resp_json: serde_json::Value = resp.json().await?;
         let latency_ms = start.elapsed().as_millis() as u64;
 
-        let content = resp_json["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        let content = resp_json["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let prompt_tokens = resp_json["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize;
         let completion_tokens = resp_json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize;
 

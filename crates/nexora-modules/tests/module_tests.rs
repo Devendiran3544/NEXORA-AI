@@ -86,7 +86,10 @@ async fn test_module_registry_lifecycle() {
     assert_eq!(mods[0].state, ModuleState::Registered);
 
     // Start module
-    registry.start_module(module_id).await.expect("Start module");
+    registry
+        .start_module(module_id)
+        .await
+        .expect("Start module");
     let mods = registry.list_modules().await;
     assert_eq!(mods[0].state, ModuleState::Active);
 

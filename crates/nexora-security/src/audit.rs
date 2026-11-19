@@ -23,7 +23,8 @@ pub struct AuditLogger {
 }
 
 impl AuditLogger {
-    pub const GENESIS_HASH: &'static str = "0000000000000000000000000000000000000000000000000000000000000000";
+    pub const GENESIS_HASH: &'static str =
+        "0000000000000000000000000000000000000000000000000000000000000000";
 
     pub fn new() -> Self {
         Self {
@@ -122,12 +123,14 @@ impl AuditLogger {
         outcome: &str,
         details: &str,
     ) -> SecurityResult<AuditEntry> {
-        let mut hash_guard = self.last_hash.write().map_err(|_| {
-            SecurityError::CryptoError("Audit hash lock poisoned".to_string())
-        })?;
-        let mut seq_guard = self.sequence_id.write().map_err(|_| {
-            SecurityError::CryptoError("Audit seq lock poisoned".to_string())
-        })?;
+        let mut hash_guard = self
+            .last_hash
+            .write()
+            .map_err(|_| SecurityError::CryptoError("Audit hash lock poisoned".to_string()))?;
+        let mut seq_guard = self
+            .sequence_id
+            .write()
+            .map_err(|_| SecurityError::CryptoError("Audit seq lock poisoned".to_string()))?;
 
         *seq_guard += 1;
         let log_id = *seq_guard;
@@ -225,9 +228,6 @@ impl AuditLogger {
 // Minimal hex encoding helper to avoid extra dependency
 mod hex {
     pub fn encode<T: AsRef<[u8]>>(data: T) -> String {
-        data.as_ref()
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect()
+        data.as_ref().iter().map(|b| format!("{:02x}", b)).collect()
     }
 }

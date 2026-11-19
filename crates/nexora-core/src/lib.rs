@@ -43,9 +43,9 @@ impl CoreEngine {
         new_config.validate()?;
         self.config_manager.save(&new_config)?;
         self.app_config = new_config;
-        let _ = self.event_bus.publish(CoreEvent::ConfigUpdated(
-            self.app_config.version.clone(),
-        ));
+        let _ = self
+            .event_bus
+            .publish(CoreEvent::ConfigUpdated(self.app_config.version.clone()));
         Ok(())
     }
 

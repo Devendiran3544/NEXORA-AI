@@ -14,7 +14,10 @@ impl InputValidator {
         }
 
         // Only alphanumeric, dot, underscore, dash
-        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-') {
+        if !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+        {
             return Err(SecurityError::InputValidation(
                 "Identifier contains invalid characters (allowed: [a-zA-Z0-9._-])".to_string(),
             ));
@@ -49,12 +52,16 @@ impl InputValidator {
 
     pub fn sanitize_path_traversal(path: &str) -> SecurityResult<()> {
         if path.is_empty() {
-            return Err(SecurityError::InputValidation("Path cannot be empty".to_string()));
+            return Err(SecurityError::InputValidation(
+                "Path cannot be empty".to_string(),
+            ));
         }
 
         // Null byte check
         if path.contains('\0') {
-            return Err(SecurityError::InputValidation("Path contains forbidden null byte".to_string()));
+            return Err(SecurityError::InputValidation(
+                "Path contains forbidden null byte".to_string(),
+            ));
         }
 
         // Directory traversal check
@@ -81,9 +88,8 @@ impl InputValidator {
 
         // Prohibit Windows DOS reserved device names
         let dos_devices = [
-            "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6",
-            "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6",
-            "lpt7", "lpt8", "lpt9",
+            "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+            "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
         ];
         let segments: Vec<&str> = path.split(&['/', '\\'][..]).collect();
         for seg in segments {

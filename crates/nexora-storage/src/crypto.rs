@@ -10,8 +10,7 @@ pub struct StorageCrypto {
 
 impl StorageCrypto {
     pub fn new(key: &[u8; 32]) -> Self {
-        let cipher = Aes256Gcm::new_from_slice(key)
-            .expect("Valid 32-byte AES key");
+        let cipher = Aes256Gcm::new_from_slice(key).expect("Valid 32-byte AES key");
         Self { cipher }
     }
 

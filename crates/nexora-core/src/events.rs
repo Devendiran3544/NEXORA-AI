@@ -6,11 +6,27 @@ use tokio::sync::broadcast;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CoreEvent {
     ConfigUpdated(String),
-    ModuleStatusChanged { module_id: String, state: String },
-    AiInferenceStarted { provider_id: String, prompt_tokens: usize },
-    AiInferenceCompleted { provider_id: String, completion_tokens: usize, latency_ms: u64 },
-    SecurityAlert { severity: String, message: String },
-    TelemetryUpdated { memory_free_mb: u64, cpu_pct: f32 },
+    ModuleStatusChanged {
+        module_id: String,
+        state: String,
+    },
+    AiInferenceStarted {
+        provider_id: String,
+        prompt_tokens: usize,
+    },
+    AiInferenceCompleted {
+        provider_id: String,
+        completion_tokens: usize,
+        latency_ms: u64,
+    },
+    SecurityAlert {
+        severity: String,
+        message: String,
+    },
+    TelemetryUpdated {
+        memory_free_mb: u64,
+        cpu_pct: f32,
+    },
 }
 
 #[derive(Clone)]

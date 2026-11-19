@@ -1,7 +1,7 @@
 import React from 'react';
 import { ModuleSummary } from '@nexora/shared-types';
 import { useAppStore } from '../store/useAppStore';
-import { Activity, Database, Mic, ShieldAlert, Cpu } from 'lucide-react';
+import { Activity, Database, Mic, Cpu } from 'lucide-react';
 
 interface ModuleCardProps {
   module: ModuleSummary;

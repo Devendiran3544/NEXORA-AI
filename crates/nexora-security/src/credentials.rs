@@ -60,7 +60,7 @@ impl CredentialVault {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Security::Credentials::{
-            CredFree, CredReadW, PCREDENTIALW, CRED_TYPE_GENERIC,
+            CredFree, CredReadW, CRED_TYPE_GENERIC, PCREDENTIALW,
         };
 
         let target_wide: Vec<u16> = OsStr::new(&Self::target_name(provider_id))
@@ -70,14 +70,7 @@ impl CredentialVault {
 
         let mut p_cred: PCREDENTIALW = std::ptr::null_mut();
 
-        let success = unsafe {
-            CredReadW(
-                target_wide.as_ptr(),
-                CRED_TYPE_GENERIC,
-                0,
-                &mut p_cred,
-            )
-        };
+        let success = unsafe { CredReadW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut p_cred) };
 
         if success != 0 && !p_cred.is_null() {
             let cred = unsafe { &*p_cred };
@@ -89,7 +82,9 @@ impl CredentialVault {
                 Ok(s) => s.to_string(),
                 Err(_) => {
                     unsafe { CredFree(p_cred as *mut _) };
-                    return Err(SecurityError::CryptoError("Credential bytes not valid UTF-8".to_string()));
+                    return Err(SecurityError::CryptoError(
+                        "Credential bytes not valid UTF-8".to_string(),
+                    ));
                 }
             };
 

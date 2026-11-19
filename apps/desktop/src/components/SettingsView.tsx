@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { IpcClient } from '../services/ipcClient';
-import { KeyRound, Shield, Cpu, HardDrive, Check, Lock, Save } from 'lucide-react';
+import { KeyRound, Cpu, Check, Lock, Save } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
   const { config, updateConfig } = useAppStore();

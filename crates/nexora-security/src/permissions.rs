@@ -36,9 +36,10 @@ impl PermissionGuard {
     }
 
     pub fn grant(&self, module_id: &str, capability: Capability) -> SecurityResult<()> {
-        let mut map = self.grants.write().map_err(|_| {
-            SecurityError::CryptoError("Permission lock poisoned".to_string())
-        })?;
+        let mut map = self
+            .grants
+            .write()
+            .map_err(|_| SecurityError::CryptoError("Permission lock poisoned".to_string()))?;
 
         map.entry(module_id.to_string())
             .or_default()
@@ -48,9 +49,10 @@ impl PermissionGuard {
     }
 
     pub fn revoke(&self, module_id: &str, capability: Capability) -> SecurityResult<()> {
-        let mut map = self.grants.write().map_err(|_| {
-            SecurityError::CryptoError("Permission lock poisoned".to_string())
-        })?;
+        let mut map = self
+            .grants
+            .write()
+            .map_err(|_| SecurityError::CryptoError("Permission lock poisoned".to_string()))?;
 
         if let Some(set) = map.get_mut(module_id) {
             set.remove(&capability);
@@ -60,9 +62,10 @@ impl PermissionGuard {
     }
 
     pub fn check(&self, module_id: &str, capability: Capability) -> SecurityResult<()> {
-        let map = self.grants.read().map_err(|_| {
-            SecurityError::CryptoError("Permission lock poisoned".to_string())
-        })?;
+        let map = self
+            .grants
+            .read()
+            .map_err(|_| SecurityError::CryptoError("Permission lock poisoned".to_string()))?;
 
         if let Some(caps) = map.get(module_id) {
             if caps.contains(&capability) {

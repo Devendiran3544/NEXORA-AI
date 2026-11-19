@@ -26,10 +26,14 @@ impl SystemIntelligenceModule {
                 id: "nexora.system.intelligence".to_string(),
                 name: "System Intelligence".to_string(),
                 version: "1.0.0".to_string(),
-                description: "Monitors memory, CPU thread load, and Windows performance metrics.".to_string(),
+                description: "Monitors memory, CPU thread load, and Windows performance metrics."
+                    .to_string(),
                 author: "NEXORA Engineering".to_string(),
                 min_core_version: "0.1.0".to_string(),
-                required_capabilities: vec![Capability::SystemTelemetryRead, Capability::StorageRead],
+                required_capabilities: vec![
+                    Capability::SystemTelemetryRead,
+                    Capability::StorageRead,
+                ],
                 ui: ModuleUiConfig {
                     display_name: "System Intelligence".to_string(),
                     icon_name: "Activity".to_string(),
@@ -50,7 +54,10 @@ impl NexoraModule for SystemIntelligenceModule {
     fn manifest(&self) -> &ModuleManifest {
         &self.manifest
     }
-    async fn initialize(&mut self, _ctx: Arc<nexora_modules::ModuleContext>) -> Result<(), nexora_modules::ModuleError> {
+    async fn initialize(
+        &mut self,
+        _ctx: Arc<nexora_modules::ModuleContext>,
+    ) -> Result<(), nexora_modules::ModuleError> {
         info!("System Intelligence module initialized.");
         Ok(())
     }
@@ -102,7 +109,10 @@ impl NexoraModule for DigitalMemoryModule {
     fn manifest(&self) -> &ModuleManifest {
         &self.manifest
     }
-    async fn initialize(&mut self, _ctx: Arc<nexora_modules::ModuleContext>) -> Result<(), nexora_modules::ModuleError> {
+    async fn initialize(
+        &mut self,
+        _ctx: Arc<nexora_modules::ModuleContext>,
+    ) -> Result<(), nexora_modules::ModuleError> {
         info!("Digital Memory module initialized.");
         Ok(())
     }
@@ -125,16 +135,17 @@ async fn main() {
     info!("Starting NEXORA AI Commercial Desktop Application...");
 
     let engine = CoreEngine::init().expect("Failed to initialize CoreEngine");
-    
+
     // Master database key (in production derived via DPAPI)
     let master_key: [u8; 32] = [
-        0x4e, 0x45, 0x58, 0x4f, 0x52, 0x41, 0x5f, 0x41,
-        0x49, 0x5f, 0x43, 0x4f, 0x52, 0x45, 0x5f, 0x4b,
-        0x45, 0x59, 0x5f, 0x32, 0x30, 0x32, 0x36, 0x5f,
-        0x56, 0x41, 0x55, 0x4c, 0x54, 0x30, 0x30, 0x31,
+        0x4e, 0x45, 0x58, 0x4f, 0x52, 0x41, 0x5f, 0x41, 0x49, 0x5f, 0x43, 0x4f, 0x52, 0x45, 0x5f,
+        0x4b, 0x45, 0x59, 0x5f, 0x32, 0x30, 0x32, 0x36, 0x5f, 0x56, 0x41, 0x55, 0x4c, 0x54, 0x30,
+        0x30, 0x31,
     ];
 
-    let storage = Arc::new(StorageEngine::new(None, &master_key).expect("Failed to initialize StorageEngine"));
+    let storage = Arc::new(
+        StorageEngine::new(None, &master_key).expect("Failed to initialize StorageEngine"),
+    );
     let permissions = Arc::new(PermissionGuard::default());
     let audit = Arc::new(AuditLogger::new());
     let orchestrator = Arc::new(AiOrchestrator::new());
@@ -143,7 +154,9 @@ async fn main() {
     let modules = Arc::new(ModuleRegistry::new(event_bus, permissions.clone()));
 
     // Register built-in foundation modules
-    let _ = modules.register(Box::new(SystemIntelligenceModule::new())).await;
+    let _ = modules
+        .register(Box::new(SystemIntelligenceModule::new()))
+        .await;
     let _ = modules.register(Box::new(DigitalMemoryModule::new())).await;
 
     // Start default active modules

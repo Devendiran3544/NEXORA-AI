@@ -97,7 +97,9 @@ impl StorageEngine {
             b
         };
 
-        let encrypted = self.crypto.encrypt(plaintext_content.as_bytes(), &nonce_bytes)?;
+        let encrypted = self
+            .crypto
+            .encrypt(plaintext_content.as_bytes(), &nonce_bytes)?;
 
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -129,7 +131,10 @@ impl StorageEngine {
         Ok(())
     }
 
-    pub fn read_messages(&self, conversation_id: &str) -> StorageResult<Vec<(String, String, String)>> {
+    pub fn read_messages(
+        &self,
+        conversation_id: &str,
+    ) -> StorageResult<Vec<(String, String, String)>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
@@ -152,7 +157,9 @@ impl StorageEngine {
         for r in rows {
             let (msg_id, sender, encrypted, nonce_vec) = r?;
             if nonce_vec.len() != 12 {
-                return Err(StorageError::CryptoError("Invalid nonce length".to_string()));
+                return Err(StorageError::CryptoError(
+                    "Invalid nonce length".to_string(),
+                ));
             }
             let mut nonce = [0u8; 12];
             nonce.copy_from_slice(&nonce_vec);

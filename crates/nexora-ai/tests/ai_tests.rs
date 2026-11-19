@@ -3,10 +3,7 @@ use nexora_ai::{AiOrchestrator, ChatMessage, CompletionRequest};
 #[tokio::test]
 async fn test_orchestrator_initialization_and_provider_switching() {
     let orchestrator = AiOrchestrator::new();
-    assert_eq!(
-        orchestrator.get_active_provider_id().await,
-        "local_sidecar"
-    );
+    assert_eq!(orchestrator.get_active_provider_id().await, "local_sidecar");
 
     // Switch to OpenAI
     orchestrator
@@ -16,7 +13,10 @@ async fn test_orchestrator_initialization_and_provider_switching() {
     assert_eq!(orchestrator.get_active_provider_id().await, "openai");
 
     // Switching to unregistered provider must fail
-    assert!(orchestrator.set_active_provider("invalid_provider").await.is_err());
+    assert!(orchestrator
+        .set_active_provider("invalid_provider")
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -39,5 +39,8 @@ async fn test_cloud_provider_missing_key_detection() {
     let res = orchestrator.execute_completion(request).await;
     assert!(res.is_err());
     let err_str = res.err().unwrap().to_string();
-    assert!(err_str.contains("Missing API key for provider 'openai'") || err_str.contains("No credentials stored"));
+    assert!(
+        err_str.contains("Missing API key for provider 'openai'")
+            || err_str.contains("No credentials stored")
+    );
 }

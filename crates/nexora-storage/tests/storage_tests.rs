@@ -7,11 +7,15 @@ fn test_aes_gcm_envelope_encryption() {
     let crypto = StorageCrypto::new(&key);
 
     let plaintext = b"Classified NEXORA Intelligence Record";
-    let encrypted = crypto.encrypt(plaintext, &nonce).expect("Encryption must succeed");
+    let encrypted = crypto
+        .encrypt(plaintext, &nonce)
+        .expect("Encryption must succeed");
 
     assert_ne!(plaintext.as_slice(), encrypted.as_slice());
 
-    let decrypted = crypto.decrypt(&encrypted, &nonce).expect("Decryption must succeed");
+    let decrypted = crypto
+        .decrypt(&encrypted, &nonce)
+        .expect("Decryption must succeed");
     assert_eq!(plaintext.as_slice(), decrypted.as_slice());
 }
 
@@ -22,7 +26,12 @@ fn test_storage_engine_conversations_and_encrypted_messages() {
 
     let conv_id = "test-conv-001";
     engine
-        .create_conversation(conv_id, "System Diagnostics", Some("local_sidecar"), "SmolLM2")
+        .create_conversation(
+            conv_id,
+            "System Diagnostics",
+            Some("local_sidecar"),
+            "SmolLM2",
+        )
         .expect("Conversation creation succeeds");
 
     engine
@@ -54,5 +63,8 @@ fn test_storage_engine_conversations_and_encrypted_messages() {
     assert_eq!(messages[0].1, "user");
     assert_eq!(messages[0].2, "What is the CPU status?");
     assert_eq!(messages[1].1, "assistant");
-    assert_eq!(messages[1].2, "All 4 cores are operating at nominal frequencies.");
+    assert_eq!(
+        messages[1].2,
+        "All 4 cores are operating at nominal frequencies."
+    );
 }

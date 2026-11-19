@@ -32,9 +32,14 @@ pub struct AppState {
 }
 
 #[tauri::command]
-pub async fn get_system_health(state: State<'_, AppState>) -> Result<IpcResponse<SystemHealth>, String> {
+pub async fn get_system_health(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<SystemHealth>, String> {
     let mods = state.modules.list_modules().await;
-    let active_count = mods.iter().filter(|m| m.state == nexora_modules::ModuleState::Active).count();
+    let active_count = mods
+        .iter()
+        .filter(|m| m.state == nexora_modules::ModuleState::Active)
+        .count();
 
     match HardwareWatchdog::snapshot(active_count, true) {
         Ok(health) => Ok(IpcResponse {
@@ -90,7 +95,9 @@ pub async fn save_app_config(
 }
 
 #[tauri::command]
-pub async fn list_modules(state: State<'_, AppState>) -> Result<IpcResponse<Vec<ModuleSummary>>, String> {
+pub async fn list_modules(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<ModuleSummary>>, String> {
     let list = state.modules.list_modules().await;
     Ok(IpcResponse {
         success: true,
@@ -263,7 +270,10 @@ pub async fn send_ai_prompt(
                 "AI_INFERENCE",
                 &format!("model:{}", resp.model),
                 "SUCCESS",
-                &format!("{{\"latency_ms\":{},\"tokens\":{}}}", resp.latency_ms, resp.completion_tokens),
+                &format!(
+                    "{{\"latency_ms\":{},\"tokens\":{}}}",
+                    resp.latency_ms, resp.completion_tokens
+                ),
             );
 
             let val = serde_json::json!({
