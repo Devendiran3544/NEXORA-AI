@@ -1,0 +1,175 @@
+// Prevents additional console window on Windows in release
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+
+use commands::*;
+use nexora_ai::AiOrchestrator;
+use nexora_core::{CoreEngine, EventBus};
+use nexora_modules::{ModuleManifest, ModuleRegistry, ModuleState, ModuleUiConfig, NexoraModule};
+use nexora_security::{AuditLogger, Capability, PermissionGuard};
+use nexora_storage::StorageEngine;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tracing::info;
+
+// --- Built-in Foundation Modules ---
+
+struct SystemIntelligenceModule {
+    manifest: ModuleManifest,
+}
+
+impl SystemIntelligenceModule {
+    fn new() -> Self {
+        Self {
+            manifest: ModuleManifest {
+                id: "nexora.system.intelligence".to_string(),
+                name: "System Intelligence".to_string(),
+                version: "1.0.0".to_string(),
+                description: "Monitors memory, CPU thread load, and Windows performance metrics.".to_string(),
+                author: "NEXORA Engineering".to_string(),
+                min_core_version: "0.1.0".to_string(),
+                required_capabilities: vec![Capability::SystemTelemetryRead, Capability::StorageRead],
+                ui: ModuleUiConfig {
+                    display_name: "System Intelligence".to_string(),
+                    icon_name: "Activity".to_string(),
+                    route: "/modules/system".to_string(),
+                    sidebar: true,
+                    has_settings: true,
+                },
+            },
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl NexoraModule for SystemIntelligenceModule {
+    fn id(&self) -> &str {
+        &self.manifest.id
+    }
+    fn manifest(&self) -> &ModuleManifest {
+        &self.manifest
+    }
+    async fn initialize(&mut self, _ctx: Arc<nexora_modules::ModuleContext>) -> Result<(), nexora_modules::ModuleError> {
+        info!("System Intelligence module initialized.");
+        Ok(())
+    }
+    async fn start(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        info!("System Intelligence module started.");
+        Ok(())
+    }
+    async fn stop(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        info!("System Intelligence module stopped.");
+        Ok(())
+    }
+    async fn teardown(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        Ok(())
+    }
+}
+
+struct DigitalMemoryModule {
+    manifest: ModuleManifest,
+}
+
+impl DigitalMemoryModule {
+    fn new() -> Self {
+        Self {
+            manifest: ModuleManifest {
+                id: "nexora.digital.memory".to_string(),
+                name: "Digital Memory".to_string(),
+                version: "1.0.0".to_string(),
+                description: "Locally indexed semantic memory and conversation graph.".to_string(),
+                author: "NEXORA Engineering".to_string(),
+                min_core_version: "0.1.0".to_string(),
+                required_capabilities: vec![Capability::StorageRead, Capability::StorageWrite],
+                ui: ModuleUiConfig {
+                    display_name: "Digital Memory".to_string(),
+                    icon_name: "Database".to_string(),
+                    route: "/modules/memory".to_string(),
+                    sidebar: true,
+                    has_settings: false,
+                },
+            },
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl NexoraModule for DigitalMemoryModule {
+    fn id(&self) -> &str {
+        &self.manifest.id
+    }
+    fn manifest(&self) -> &ModuleManifest {
+        &self.manifest
+    }
+    async fn initialize(&mut self, _ctx: Arc<nexora_modules::ModuleContext>) -> Result<(), nexora_modules::ModuleError> {
+        info!("Digital Memory module initialized.");
+        Ok(())
+    }
+    async fn start(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        info!("Digital Memory module started.");
+        Ok(())
+    }
+    async fn stop(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        info!("Digital Memory module stopped.");
+        Ok(())
+    }
+    async fn teardown(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        Ok(())
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt::init();
+    info!("Starting NEXORA AI Commercial Desktop Application...");
+
+    let engine = CoreEngine::init().expect("Failed to initialize CoreEngine");
+    
+    // Master database key (in production derived via DPAPI)
+    let master_key: [u8; 32] = [
+        0x4e, 0x45, 0x58, 0x4f, 0x52, 0x41, 0x5f, 0x41,
+        0x49, 0x5f, 0x43, 0x4f, 0x52, 0x45, 0x5f, 0x4b,
+        0x45, 0x59, 0x5f, 0x32, 0x30, 0x32, 0x36, 0x5f,
+        0x56, 0x41, 0x55, 0x4c, 0x54, 0x30, 0x30, 0x31,
+    ];
+
+    let storage = Arc::new(StorageEngine::new(None, &master_key).expect("Failed to initialize StorageEngine"));
+    let permissions = Arc::new(PermissionGuard::default());
+    let audit = Arc::new(AuditLogger::new());
+    let orchestrator = Arc::new(AiOrchestrator::new());
+    let event_bus = EventBus::default();
+
+    let modules = Arc::new(ModuleRegistry::new(event_bus, permissions.clone()));
+
+    // Register built-in foundation modules
+    let _ = modules.register(Box::new(SystemIntelligenceModule::new())).await;
+    let _ = modules.register(Box::new(DigitalMemoryModule::new())).await;
+
+    // Start default active modules
+    let _ = modules.start_module("nexora.system.intelligence").await;
+    let _ = modules.start_module("nexora.digital.memory").await;
+
+    let app_state = AppState {
+        engine: Mutex::new(engine),
+        storage,
+        orchestrator,
+        modules,
+        audit,
+        permissions,
+    };
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            get_system_health,
+            get_app_config,
+            save_app_config,
+            list_modules,
+            toggle_module,
+            store_credential,
+            send_ai_prompt,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Error while running NEXORA AI desktop application");
+}

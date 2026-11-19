@@ -1,0 +1,8 @@
+# NEXORA AI Local Engine Dependencies
+# Optimized for AMD Ryzen 3 3300U / DirectML / CPU AVX2
+
+numpy>=1.26.0
+onnxruntime-directml>=1.18.0; sys_platform == 'win32'
+onnxruntime>=1.18.0; sys_platform != 'win32'
+huggingface-hub>=0.23.0
+tokenizers>=0.19.0

@@ -1,0 +1,15 @@
+{
+  "name": "nexora-ai-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@nexora/desktop",
+    "build": "npm run build --workspace=@nexora/shared-types && npm run build --workspace=@nexora/desktop",
+    "test": "npm run test --workspaces",
+    "typecheck": "npm run typecheck --workspaces"
+  }
+}

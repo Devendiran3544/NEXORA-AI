@@ -1,0 +1,64 @@
+# Build artifacts
+target/
+dist/
+build/
+bin/
+obj/
+
+# Node & Frontend
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-store/
+.vite/
+
+# Python & AI
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+*.onnx
+*.gguf
+*.bin
+models/cache/
+
+# Databases & Local state
+*.db
+*.sqlite
+*.sqlite3
+*.db-shm
+*.db-wal
+nexora_data/
+storage/vault/
+
+# Tauri & Platform
+apps/desktop/src-tauri/target/
+*.pdb
+*.ilk
+*.exp
+
+# Secrets & Environment variables
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+credentials.json
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Logs & Diagnostics
+logs/
+*.log
+crashdump/
