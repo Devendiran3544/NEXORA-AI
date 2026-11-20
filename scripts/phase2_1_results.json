@@ -1,0 +1,89 @@
+{
+  "hardware_specs": {
+    "target_machine": "Windows 11 x64",
+    "cpu": "AMD Ryzen 3 3300U (4 Cores / 4 Threads)",
+    "gpu": "AMD Radeon Vega Integrated Graphics",
+    "total_ram_gb": 12.0,
+    "clamped_threads": 3,
+    "max_context": 2048
+  },
+  "model_metadata": {
+    "model_id": "qwen-2.5-1.5b-instruct",
+    "model_path": "E:\\NEXORA AI\\.nexora\\models\\qwen2.5-1.5b-instruct-q4_k_m.gguf",
+    "file_size_bytes": 1117320736,
+    "format": "GGUF v3"
+  },
+  "tests": {
+    "auth_and_health": {
+      "unauthenticated_401_blocked": true,
+      "health_response": {
+        "status": "healthy",
+        "timestamp": 1795150315.1169302,
+        "host": "127.0.0.1",
+        "loaded_model": null,
+        "model_path": null,
+        "n_threads": 3,
+        "n_ctx": 2048,
+        "ram_used_mb": 24.05
+      }
+    },
+    "negative_edge_cases": {
+      "missing_file_rejected_400": true,
+      "invalid_header_rejected_400": true
+    },
+    "model_loading": {
+      "duration_seconds": 43.918,
+      "threads_clamped": 3,
+      "context_clamped": 2048,
+      "header": {
+        "version": 3,
+        "tensor_count": 339,
+        "metadata_kv_count": 26,
+        "file_size_bytes": 1117320736
+      },
+      "ram_used_mb": 1682.85
+    },
+    "acceptance_inference": {
+      "prompt": "Explain how an electric motor works in simple English. Give five numbered points and a short conclusion.",
+      "response_text": "An electric motor is a device that converts electrical energy into mechanical energy. Here are five key points about how an electric motor works:\n\n1. **Electric Current**: An electric motor operates using an electric current, which is a flow of electrons through a conductor.\n2. **Stator**: The stator is the stationary part of the motor that contains the magnets or electromagnets. It provides the magnetic field.\n3. **Rotor**: The rotor is the moving part of the motor that contains the conductive wire. It is designed to move in the magnetic field created by the stator.\n4. **Electromagnetic Induction**: When the rotor moves through the magnetic field, it creates a changing magnetic field around itself. This changing magnetic field induces an electric current in the rotor wire.\n5. **Mechanical Energy**: The induced current in the rotor wire creates a force that causes the rotor to rotate. This rotation is the mechanical energy output of the motor.\n\n**Conclusion**: An electric motor works by converting electrical energy into mechanical energy through the use of an electric current, a stator with magnets or electromagnets, and a rotor with conductive wire. The rotor's movement through the magnetic field induces an electric current, which in turn creates a force that rotates the rotor, producing mechanical energy.",
+      "token_count": 261,
+      "ttft_seconds": 10.124,
+      "total_generation_seconds": 127.193,
+      "tokens_per_second": 2.23,
+      "peak_ram_mb": 1662.68
+    },
+    "stability_3_runs": [
+      {
+        "run": 1,
+        "tokens": 164,
+        "duration_seconds": 34.049,
+        "tok_per_sec": 4.82,
+        "ram_mb": 1669.67
+      },
+      {
+        "run": 2,
+        "tokens": 264,
+        "duration_seconds": 84.366,
+        "tok_per_sec": 3.13,
+        "ram_mb": 1676.33
+      },
+      {
+        "run": 3,
+        "tokens": 286,
+        "duration_seconds": 124.71,
+        "tok_per_sec": 2.29,
+        "ram_mb": 1179.98
+      }
+    ],
+    "model_unload": {
+      "duration_seconds": 0.812,
+      "ram_before_mb": 1682.85,
+      "ram_after_mb": 25.6,
+      "ram_reclaimed_mb": 1657.25
+    },
+    "reload_cycle": {
+      "success": true,
+      "model_id": "qwen-2.5-1.5b-instruct"
+    }
+  }
+}
