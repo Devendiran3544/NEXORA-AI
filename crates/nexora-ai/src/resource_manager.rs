@@ -87,29 +87,63 @@ impl ResourceManager {
         self.loaded_model_ram_mb.store(0, Ordering::SeqCst);
     }
 
+    /// Queries Windows system memory using GlobalMemoryStatusEx.
+    /// Returns available physical RAM in megabytes.
+    pub fn probe_available_ram_mb() -> usize {
+        #[cfg(target_os = "windows")]
+        {
+            use std::mem::size_of;
+            use windows_sys::Win32::System::SystemInformation::{
+                GlobalMemoryStatusEx, MEMORYSTATUSEX,
+            };
+
+            unsafe {
+                let mut mem: MEMORYSTATUSEX = std::mem::zeroed();
+                mem.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+                if GlobalMemoryStatusEx(&mut mem) != 0 {
+                    return (mem.ullAvailPhys / (1024 * 1024)) as usize;
+                }
+            }
+        }
+        // Conservative fallback for non-Windows platforms or probe failures
+        4000
+    }
+
+    /// Validates model loading against both:
+    /// 1. Configured admission ceiling (maximum memory pool NEXORA permits for AI models).
+    /// 2. Actual physical available RAM (with mandatory 1,500 MB Windows OS safety buffer).
     pub fn validate_model_loading_headroom(
         &self,
-        required_ram_mb: usize,
+        estimated_model_ram_mb: usize,
         available_ram_mb: usize,
     ) -> AiResult<()> {
         let ceiling = self.memory_ceiling_mb.load(Ordering::SeqCst);
 
-        if required_ram_mb > ceiling {
+        if estimated_model_ram_mb > ceiling {
             return Err(AiError::ResourceConstraint(format!(
-                "Model requires {} MB RAM, which exceeds the configured application memory ceiling of {} MB.",
-                required_ram_mb, ceiling
+                "Model requires estimated {} MB RAM, which exceeds the configured admission ceiling of {} MB. \
+                Please increase the ceiling in settings or choose a more compact model.",
+                estimated_model_ram_mb, ceiling
             )));
         }
 
-        // Must leave at least 400 MB headroom in system RAM
-        if available_ram_mb < required_ram_mb + 400 {
+        // Mandatory safety buffer of 1,500 MB reserved for Windows 11, DWM, and desktop responsiveness
+        let safety_buffer_mb = 1500;
+        if available_ram_mb < estimated_model_ram_mb + safety_buffer_mb {
             return Err(AiError::ResourceConstraint(format!(
-                "Insufficient system RAM: Model requires {} MB, but only {} MB available (400 MB system buffer required).",
-                required_ram_mb, available_ram_mb
+                "Insufficient system RAM: Model requires estimated {} MB, but only {} MB available. \
+                A minimum system buffer of {} MB is required for Windows stability.",
+                estimated_model_ram_mb, available_ram_mb, safety_buffer_mb
             )));
         }
 
         Ok(())
+    }
+
+    /// Convenience pre-admission gate combining live OS telemetry probe and policy validation.
+    pub fn validate_admission(&self, estimated_model_ram_mb: usize) -> AiResult<()> {
+        let available_ram_mb = Self::probe_available_ram_mb();
+        self.validate_model_loading_headroom(estimated_model_ram_mb, available_ram_mb)
     }
 
     pub async fn create_cancellation_handle(&self, request_id: &str) -> watch::Receiver<bool> {
@@ -139,6 +173,6 @@ impl ResourceManager {
 
 impl Default for ResourceManager {
     fn default() -> Self {
-        Self::new(1500, 3)
+        Self::new(2048, 3)
     }
 }

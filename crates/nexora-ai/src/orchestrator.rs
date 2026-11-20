@@ -24,7 +24,7 @@ pub struct AiOrchestrator {
 
 impl AiOrchestrator {
     pub fn new() -> Self {
-        Self::with_options(None, 1500, 3)
+        Self::with_options(None, 2048, 3)
     }
 
     pub fn with_options(

@@ -6,6 +6,10 @@ Architecture:
 - Inference Engine: Drives official llama.cpp server backend (AVX2 CPU-optimized).
 - Hardware Governance: Clamps inference threads to 3 (AMD Ryzen 3 3300U APU budget)
   and context window to 2048, reserving memory and CPU headroom for Windows and UI.
+- Multi-Tiered Process Containment:
+  * Tier 1: Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (orphan protection)
+            and JOB_OBJECT_LIMIT_JOB_MEMORY (kernel hard commit limit).
+  * Tier 2: Dedicated Runtime Memory Watchdog polling at 1.5s intervals (graceful soft shutdown).
 - Model Lifecycle: Dynamic loading, GGUF binary inspection, unloading, and memory reclamation.
 """
 
@@ -14,6 +18,8 @@ import os
 import gc
 import json
 import time
+import atexit
+import signal
 import argparse
 import threading
 import subprocess
@@ -22,11 +28,72 @@ import urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
+# Windows Ctypes Structures for Win32 API
+IS_WINDOWS = sys.platform == "win32"
+if IS_WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+            ("IoInfo", IO_COUNTERS),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
 # Global Sidecar State
 STATE_LOCK = threading.Lock()
 AUTH_TOKEN = os.environ.get("NEXORA_SIDECAR_AUTH_TOKEN", "")
 LLAMA_BACKEND_PORT = 8095
 LLAMA_SERVER_PROC = None
+LLAMA_JOB_OBJECT = None
+
+# Hardware & Watchdog Policies (Calibrated for AMD Ryzen 3 3300U / 12 GB RAM)
+MAX_RUNTIME_RSS_MB = 2200.0   # Soft watchdog graceful abort threshold
+HARD_JOB_LIMIT_MB = 2600.0    # Hard OS-level Job Object commit ceiling
+WATCHDOG_TRIPPED = False
+LAST_EXCEEDED_RSS = 0.0
 
 ACTIVE_MODEL = {
     "model_id": None,
@@ -35,14 +102,34 @@ ACTIVE_MODEL = {
     "n_ctx": 2048,
     "loaded_at": None,
     "header_info": None,
+    "unloaded_reason": None,
 }
 ABORT_EVENTS = {}
 
 
 def get_pid_memory_mb(pid):
-    """Measures resident memory for a process in MB."""
+    """Measures resident memory (RSS / Working Set) for a process in MB."""
     if not pid:
         return 0.0
+
+    # Fast path: Native Windows Win32 API via ctypes psapi (<0.01ms latency, 0 subprocesses)
+    if IS_WINDOWS:
+        try:
+            PROCESS_QUERY_INFORMATION = 0x0400
+            PROCESS_VM_READ = 0x0010
+            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid)
+            if handle:
+                try:
+                    counters = PROCESS_MEMORY_COUNTERS_EX()
+                    counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX)
+                    if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                        return round(counters.WorkingSetSize / (1024 * 1024), 2)
+                finally:
+                    ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+
+    # Fallback path: PowerShell WorkingSet64 query
     try:
         cmd = [
             "powershell",
@@ -66,11 +153,65 @@ def get_total_rss_mb():
     return round(sidecar_mb + backend_mb, 2)
 
 
+def create_and_configure_job_object(hard_limit_mb=HARD_JOB_LIMIT_MB):
+    """Creates a Windows Job Object with auto-kill on close and hard memory limits."""
+    if not IS_WINDOWS:
+        return None
+
+    try:
+        job = ctypes.windll.kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+
+        limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        # JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
+        # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+        limits.BasicLimitInformation.LimitFlags = 0x00000200 | 0x00002000
+        limits.JobMemoryLimit = int(hard_limit_mb * 1024 * 1024)
+
+        success = ctypes.windll.kernel32.SetInformationJobObject(
+            job,
+            9,  # JobObjectExtendedLimitInformation
+            ctypes.byref(limits),
+            ctypes.sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION)
+        )
+        if not success:
+            ctypes.windll.kernel32.CloseHandle(job)
+            return None
+
+        return job
+    except Exception as e:
+        print(f"[NEXORA AI Sidecar] Job Object creation failed: {e}", file=sys.stderr)
+        return None
+
+
+def assign_process_to_job(job, pid):
+    """Assigns the specified process PID into the containment Job Object."""
+    if not IS_WINDOWS or not job or not pid:
+        return False
+
+    try:
+        PROCESS_SET_QUOTA = 0x0100
+        PROCESS_TERMINATE = 0x0001
+        h_proc = ctypes.windll.kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, pid)
+        if not h_proc:
+            return False
+
+        try:
+            assigned = ctypes.windll.kernel32.AssignProcessToJobObject(job, h_proc)
+            return bool(assigned)
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h_proc)
+    except Exception as e:
+        print(f"[NEXORA AI Sidecar] Failed to assign PID {pid} to Job Object: {e}", file=sys.stderr)
+        return False
+
+
 def inspect_gguf_header(filepath):
     """Inspects GGUF file header and extracts architecture metadata."""
     if not os.path.exists(filepath):
         raise FileNotFoundError(f"GGUF model file not found at {filepath}")
-    
+
     with open(filepath, "rb") as f:
         magic = f.read(4)
         if magic != b"GGUF":
@@ -102,7 +243,7 @@ def get_llama_binary_path():
 
 def terminate_llama_backend():
     """Cleanly terminates the backing llama-server process and frees memory."""
-    global LLAMA_SERVER_PROC
+    global LLAMA_SERVER_PROC, LLAMA_JOB_OBJECT
     if LLAMA_SERVER_PROC is not None:
         try:
             if LLAMA_SERVER_PROC.poll() is None:
@@ -116,7 +257,66 @@ def terminate_llama_backend():
             print(f"[NEXORA AI Sidecar] Error terminating llama backend: {e}", file=sys.stderr)
         finally:
             LLAMA_SERVER_PROC = None
+
+    if IS_WINDOWS and LLAMA_JOB_OBJECT:
+        try:
+            ctypes.windll.kernel32.CloseHandle(LLAMA_JOB_OBJECT)
+        except Exception:
+            pass
+        finally:
+            LLAMA_JOB_OBJECT = None
+
     gc.collect()
+
+
+# Clean process registration
+atexit.register(terminate_llama_backend)
+
+
+def signal_handler(sig, frame):
+    terminate_llama_backend()
+    sys.exit(0)
+
+
+signal.signal(signal.SIGINT, signal_handler)
+signal.signal(signal.SIGTERM, signal_handler)
+
+
+def start_memory_watchdog(interval=1.5):
+    """Background daemon thread to monitor inference RSS and trigger safe teardown if exceeded."""
+    def watchdog_loop():
+        global WATCHDOG_TRIPPED, LAST_EXCEEDED_RSS
+        while True:
+            time.sleep(interval)
+            with STATE_LOCK:
+                proc = LLAMA_SERVER_PROC
+
+            if proc and proc.poll() is None:
+                backend_mb = get_pid_memory_mb(proc.pid)
+                sidecar_mb = get_pid_memory_mb(os.getpid())
+                total_rss = round(backend_mb + sidecar_mb, 2)
+
+                if total_rss > MAX_RUNTIME_RSS_MB:
+                    WATCHDOG_TRIPPED = True
+                    LAST_EXCEEDED_RSS = total_rss
+                    print(
+                        f"\n[NEXORA WATCHDOG CRITICAL] Runtime memory threshold exceeded: {total_rss} MB > {MAX_RUNTIME_RSS_MB} MB. "
+                        f"Initiating controlled model shutdown to protect system stability.",
+                        file=sys.stderr
+                    )
+
+                    # Abort all active SSE completions
+                    for evt in list(ABORT_EVENTS.values()):
+                        evt.set()
+
+                    with STATE_LOCK:
+                        terminate_llama_backend()
+                        ACTIVE_MODEL["model_id"] = None
+                        ACTIVE_MODEL["model_path"] = None
+                        ACTIVE_MODEL["unloaded_reason"] = "WATCHDOG_RSS_EXCEEDED"
+
+    thread = threading.Thread(target=watchdog_loop, daemon=True, name="NexoraMemoryWatchdog")
+    thread.start()
 
 
 class NexoraSidecarHandler(BaseHTTPRequestHandler):
@@ -134,17 +334,15 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_OPTIONS(self):
-        self.send_cors_and_headers(204)
+        self.send_cors_and_headers(200)
 
     def check_authorization(self):
-        """Verifies local bearer token authentication."""
+        """Enforces Bearer token authentication."""
         if not AUTH_TOKEN:
-            return True  # Open on localhost if no token was configured
-
+            return True
         auth_header = self.headers.get("Authorization", "")
         if not auth_header.startswith("Bearer "):
             return False
-
         token = auth_header[7:].strip()
         return token == AUTH_TOKEN
 
@@ -156,12 +354,15 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({"error": "Unauthorized: Invalid or missing Bearer token"}).encode("utf-8"))
             return
 
-        if parsed.path == "/health":
+        if parsed.path in ("/health", "/"):
             with STATE_LOCK:
                 model_id = ACTIVE_MODEL["model_id"]
                 model_path = ACTIVE_MODEL["model_path"]
                 n_threads = ACTIVE_MODEL["n_threads"]
                 n_ctx = ACTIVE_MODEL["n_ctx"]
+                unloaded_reason = ACTIVE_MODEL.get("unloaded_reason")
+                proc_pid = LLAMA_SERVER_PROC.pid if LLAMA_SERVER_PROC and LLAMA_SERVER_PROC.poll() is None else None
+                job_active = LLAMA_JOB_OBJECT is not None
 
             resp = {
                 "status": "healthy",
@@ -172,6 +373,12 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                 "n_threads": n_threads,
                 "n_ctx": n_ctx,
                 "ram_used_mb": get_total_rss_mb(),
+                "backend_pid": proc_pid,
+                "watchdog_active": True,
+                "watchdog_tripped": WATCHDOG_TRIPPED,
+                "max_runtime_rss_mb": MAX_RUNTIME_RSS_MB,
+                "job_object_active": job_active,
+                "unloaded_reason": unloaded_reason,
             }
             self.send_cors_and_headers(200)
             self.wfile.write(json.dumps(resp).encode("utf-8"))
@@ -185,6 +392,8 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                     "n_threads": ACTIVE_MODEL["n_threads"],
                     "n_ctx": ACTIVE_MODEL["n_ctx"],
                     "is_loaded": ACTIVE_MODEL["model_id"] is not None,
+                    "watchdog_tripped": WATCHDOG_TRIPPED,
+                    "unloaded_reason": ACTIVE_MODEL.get("unloaded_reason"),
                 }
             self.send_cors_and_headers(200)
             self.wfile.write(json.dumps(resp).encode("utf-8"))
@@ -220,6 +429,12 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
             requested_ctx = int(data.get("n_ctx", 2048))
             n_ctx = min(max(requested_ctx, 512), 2048)
 
+            # Optional custom watchdog threshold
+            global MAX_RUNTIME_RSS_MB, WATCHDOG_TRIPPED
+            custom_max_rss = data.get("max_runtime_rss_mb")
+            if custom_max_rss:
+                MAX_RUNTIME_RSS_MB = float(custom_max_rss)
+
             if not model_id or not model_path:
                 self.send_cors_and_headers(400)
                 self.wfile.write(json.dumps({"error": "model_id and model_path are required"}).encode("utf-8"))
@@ -242,7 +457,11 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
 
             with STATE_LOCK:
                 terminate_llama_backend()
-                global LLAMA_SERVER_PROC
+                global LLAMA_SERVER_PROC, LLAMA_JOB_OBJECT
+                WATCHDOG_TRIPPED = False
+
+                # Tier 1: Windows Job Object Containment
+                LLAMA_JOB_OBJECT = create_and_configure_job_object(hard_limit_mb=HARD_JOB_LIMIT_MB)
 
                 cmd = [
                     bin_path,
@@ -264,6 +483,11 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                     self.send_cors_and_headers(500)
                     self.wfile.write(json.dumps({"error": f"Failed to spawn llama-server: {str(e)}"}).encode("utf-8"))
                     return
+
+                # Assign child process to Job Object immediately
+                job_assigned = False
+                if LLAMA_JOB_OBJECT and LLAMA_SERVER_PROC:
+                    job_assigned = assign_process_to_job(LLAMA_JOB_OBJECT, LLAMA_SERVER_PROC.pid)
 
                 # Wait for llama-server to report ready on /health (allow up to 90s for large GGUF on CPU)
                 ready = False
@@ -292,6 +516,7 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                 ACTIVE_MODEL["n_ctx"] = n_ctx
                 ACTIVE_MODEL["loaded_at"] = time.time()
                 ACTIVE_MODEL["header_info"] = header_info
+                ACTIVE_MODEL["unloaded_reason"] = None
 
             self.send_cors_and_headers(200)
             self.wfile.write(json.dumps({
@@ -300,6 +525,8 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                 "header": header_info,
                 "n_threads": n_threads,
                 "n_ctx": n_ctx,
+                "job_object_assigned": job_assigned,
+                "max_runtime_rss_mb": MAX_RUNTIME_RSS_MB,
             }).encode("utf-8"))
             return
 
@@ -311,6 +538,7 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                 ACTIVE_MODEL["model_path"] = None
                 ACTIVE_MODEL["loaded_at"] = None
                 ACTIVE_MODEL["header_info"] = None
+                ACTIVE_MODEL["unloaded_reason"] = "USER_REQUESTED"
 
             self.send_cors_and_headers(200)
             self.wfile.write(json.dumps({"status": "unloaded"}).encode("utf-8"))
@@ -349,16 +577,10 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                         resp_data = resp.read()
                         self.send_cors_and_headers(resp.status)
                         self.wfile.write(resp_data)
-                        return
-                except urllib.error.HTTPError as he:
-                    self.send_cors_and_headers(he.code)
-                    self.wfile.write(he.read())
-                    return
                 except Exception as e:
                     self.send_cors_and_headers(500)
-                    self.wfile.write(json.dumps({"error": f"Inference execution failed: {str(e)}"}).encode("utf-8"))
-                    return
-
+                    self.wfile.write(json.dumps({"error": f"Backend inference failed: {str(e)}"}).encode("utf-8"))
+                return
             else:
                 # Streaming completion (SSE)
                 request_id = f"req-{int(time.time() * 1000)}"
@@ -383,8 +605,7 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                             self.wfile.flush()
                             if b"[DONE]" in line:
                                 break
-                except Exception as e:
-                    # If stream broken
+                except Exception:
                     pass
                 finally:
                     ABORT_EVENTS.pop(request_id, None)
@@ -394,15 +615,25 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps({"error": "Endpoint Not Found"}).encode("utf-8"))
 
 
-def run_sidecar(port=8080, host="127.0.0.1", token=""):
-    global AUTH_TOKEN
+def run_sidecar(port=8080, host="127.0.0.1", token="", max_rss=MAX_RUNTIME_RSS_MB):
+    global AUTH_TOKEN, MAX_RUNTIME_RSS_MB
     AUTH_TOKEN = token or os.environ.get("NEXORA_SIDECAR_AUTH_TOKEN", "")
+    MAX_RUNTIME_RSS_MB = float(max_rss)
+
     server_address = (host, port)
     httpd = ThreadingHTTPServer(server_address, NexoraSidecarHandler)
     httpd.daemon_threads = True
+
+    # Launch background memory watchdog
+    start_memory_watchdog()
+
     print(f"[NEXORA AI Sidecar] Started on http://{host}:{port} (PID: {os.getpid()})")
+    print(f"[NEXORA AI Sidecar] Runtime Memory Watchdog active (Ceiling: {MAX_RUNTIME_RSS_MB} MB)")
+    if IS_WINDOWS:
+        print("[NEXORA AI Sidecar] Windows Job Object process containment: ENABLED")
     if AUTH_TOKEN:
         print("[NEXORA AI Sidecar] Bearer token authorization: ENFORCED")
+
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -417,6 +648,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8080, help="Localhost port to bind")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Host interface (localhost only)")
     parser.add_argument("--token", type=str, default="", help="Bearer authorization token")
+    parser.add_argument("--max-rss", type=float, default=MAX_RUNTIME_RSS_MB, help="Watchdog maximum RSS in MB")
     args = parser.parse_args()
 
     # Enforce localhost only
@@ -424,4 +656,4 @@ if __name__ == "__main__":
         print("[FATAL] Security violation: Sidecar must bind strictly to 127.0.0.1", file=sys.stderr)
         sys.exit(1)
 
-    run_sidecar(port=args.port, host=args.host, token=args.token)
+    run_sidecar(port=args.port, host=args.host, token=args.token, max_rss=args.max_rss)

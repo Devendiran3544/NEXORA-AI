@@ -44,7 +44,7 @@ impl Default for AppConfig {
             offline_only_mode: false,
             active_provider_id: "local_sidecar".to_string(),
             max_cpu_inference_threads: 3, // Safe default for 4-core APU
-            memory_ceiling_mb: 1500,      // 1.5 GB memory pool limit
+            memory_ceiling_mb: 2048, // 2.0 GB admission budget (calibrated for 12 GB RAM / 9.91 GB usable)
             auto_unload_ai_minutes: 5,
         }
     }

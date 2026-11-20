@@ -599,17 +599,67 @@ pub async fn set_active_model(
     state: State<'_, AppState>,
     model_id: String,
 ) -> Result<IpcResponse<()>, String> {
+    let model = match state
+        .orchestrator
+        .model_manager()
+        .get_model(&model_id)
+        .await
+    {
+        Some(m) => m,
+        None => {
+            return Ok(IpcResponse {
+                success: false,
+                data: None,
+                error: Some(IpcError {
+                    code: "MODEL_NOT_FOUND".to_string(),
+                    message: format!("Model '{}' not found in catalogue", model_id),
+                    details: None,
+                }),
+            });
+        }
+    };
+
+    if !model.is_installed {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "MODEL_NOT_INSTALLED".to_string(),
+                message: format!("Cannot activate model '{}': It is not installed.", model_id),
+                details: None,
+            }),
+        });
+    }
+
+    // Hardware-Aware Model Admission Validation
+    let rm = state.orchestrator.resource_manager();
+    let estimated_ram_mb = model.ram_required_mb;
+    if let Err(err) = rm.validate_admission(estimated_ram_mb) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "RESOURCE_ADMISSION_REJECTED".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
     match state
         .orchestrator
         .model_manager()
         .set_active_model(&model_id)
         .await
     {
-        Ok(_) => Ok(IpcResponse {
-            success: true,
-            data: Some(()),
-            error: None,
-        }),
+        Ok(_) => {
+            rm.record_model_loaded(estimated_ram_mb);
+            Ok(IpcResponse {
+                success: true,
+                data: Some(()),
+                error: None,
+            })
+        }
         Err(err) => Ok(IpcResponse {
             success: false,
             data: None,
@@ -747,6 +797,26 @@ pub async fn get_resource_snapshot(
 
 #[tauri::command]
 pub async fn start_local_sidecar(state: State<'_, AppState>) -> Result<IpcResponse<()>, String> {
+    let (ram_free_mb, _) = match HardwareWatchdog::snapshot(2, true) {
+        Ok(h) => (h.memory.free_mb as usize, h.cpu.usage_pct),
+        Err(_) => (4000, 10.0),
+    };
+
+    if ram_free_mb < 1500 {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "INSUFFICIENT_MEMORY".to_string(),
+                message: format!(
+                    "Cannot start local AI sidecar: Only {} MB available RAM. A minimum of 1,500 MB free RAM is required for system stability.",
+                    ram_free_mb
+                ),
+                details: None,
+            }),
+        });
+    }
+
     match state.sidecar.start().await {
         Ok(_) => Ok(IpcResponse {
             success: true,
@@ -767,6 +837,11 @@ pub async fn start_local_sidecar(state: State<'_, AppState>) -> Result<IpcRespon
 
 #[tauri::command]
 pub async fn stop_local_sidecar(state: State<'_, AppState>) -> Result<IpcResponse<()>, String> {
+    let _ = state.orchestrator.local_provider().unload_model().await;
+    state
+        .orchestrator
+        .resource_manager()
+        .record_model_unloaded();
     match state.sidecar.stop().await {
         Ok(_) => Ok(IpcResponse {
             success: true,

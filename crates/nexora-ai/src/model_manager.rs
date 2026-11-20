@@ -102,7 +102,7 @@ impl ModelManager {
                 sha256: Some("6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83".to_string()),
                 source_url: "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf".to_string(),
                 context_length: 4096,
-                ram_required_mb: 850,
+                ram_required_mb: 1250,
                 is_installed: false,
                 installed_path: None,
                 is_active: false,
@@ -126,7 +126,7 @@ impl ModelManager {
                 sha256: Some("6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e".to_string()),
                 source_url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf".to_string(),
                 context_length: 4096,
-                ram_required_mb: 1050,
+                ram_required_mb: 1650,
                 is_installed: false,
                 installed_path: None,
                 is_active: false,
@@ -150,7 +150,7 @@ impl ModelManager {
                 sha256: Some("91cb5a0728956e189d2d0b54378f45a0b7ef785c4e43f11f67fbaefbc78db191".to_string()),
                 source_url: "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF/resolve/main/smollm2-1.7b-instruct-q4_k_m.gguf".to_string(),
                 context_length: 2048,
-                ram_required_mb: 1150,
+                ram_required_mb: 1700,
                 is_installed: false,
                 installed_path: None,
                 is_active: false,
@@ -173,6 +173,18 @@ impl ModelManager {
 
         mgr.scan_installed_models();
         mgr
+    }
+
+    /// Dynamically computes the estimated runtime RAM footprint (in MB)
+    /// accounting for model weights, KV cache at the specified context window,
+    /// compute graph scratch buffers, and runtime thread stack overhead.
+    pub fn estimate_runtime_ram_mb(file_size_bytes: u64, n_ctx: usize) -> usize {
+        let weights_mb = (file_size_bytes / (1024 * 1024)) as usize;
+        // KV cache estimate: approx 80 KB per token for 1.5B 28-layer GGUF model
+        let kv_cache_mb = (n_ctx * 80) / 1024;
+        // llama.cpp compute graph, tensor scratch buffers, and runtime CRT: ~350 MB
+        let runtime_overhead_mb = 350;
+        weights_mb + kv_cache_mb + runtime_overhead_mb
     }
 
     pub fn scan_installed_models(&self) {

@@ -296,16 +296,116 @@ async fn test_context_manager_sliding_window_and_export() {
 
 #[tokio::test]
 async fn test_resource_manager_headroom_and_threads() {
-    let rm = ResourceManager::new(1500, 3);
-    assert_eq!(rm.get_memory_ceiling(), 1500);
+    let rm = ResourceManager::new(2048, 3);
+    assert_eq!(rm.get_memory_ceiling(), 2048);
     assert!(rm.get_recommended_threads() >= 1 && rm.get_recommended_threads() <= 3);
 
-    // Model within budget and available system RAM
+    // Model within budget and available system RAM (900 + 1500 = 2400 <= 3000)
     assert!(rm.validate_model_loading_headroom(900, 3000).is_ok());
 
-    // Model exceeding application ceiling
-    assert!(rm.validate_model_loading_headroom(1800, 8000).is_err());
+    // Model exceeding configured application ceiling (2200 > 2048)
+    assert!(rm.validate_model_loading_headroom(2200, 8000).is_err());
 
-    // Model with insufficient system RAM headroom (<400 MB buffer)
-    assert!(rm.validate_model_loading_headroom(900, 1000).is_err());
+    // Model with insufficient system RAM headroom (900 + 1500 = 2400 > 2000)
+    assert!(rm.validate_model_loading_headroom(900, 2000).is_err());
+}
+
+#[tokio::test]
+async fn test_default_resource_manager_and_dynamic_estimation() {
+    let rm = ResourceManager::default();
+    assert_eq!(rm.get_memory_ceiling(), 2048);
+
+    // Qwen 2.5 1.5B file size: 1,117,320,736 bytes (1065 MB)
+    // At n_ctx = 2048: 1065 + 160 + 350 = 1575 MB
+    let est = ModelManager::estimate_runtime_ram_mb(1_117_320_736, 2048);
+    assert_eq!(est, 1575);
+
+    // Admission check passes under 2048 MB ceiling with 6000 MB available RAM
+    assert!(rm.validate_model_loading_headroom(est, 6000).is_ok());
+
+    // Admission check fails under 1200 MB ceiling
+    let low_rm = ResourceManager::new(1200, 3);
+    assert!(low_rm.validate_model_loading_headroom(est, 6000).is_err());
+}
+
+#[tokio::test]
+async fn test_local_only_mode_strictly_prohibits_cloud_fallback() {
+    let request = CompletionRequest {
+        model: "default".to_string(),
+        messages: vec![ChatMessage {
+            role: "user".to_string(),
+            content: "What is my private data?".to_string(),
+        }],
+        temperature: None,
+        max_tokens: None,
+        stream: false,
+    };
+
+    // Case 1: LOCAL_ONLY when local worker is offline -> Must fail with LocalWorkerOffline, NEVER fallback to cloud
+    let ctx_offline = RoutingContext {
+        mode: RoutingMode::LocalOnly,
+        offline_only_mode: false,
+        is_internet_available: true,
+        is_local_model_ready: false,
+        local_active_model: "qwen-2.5-1.5b-instruct".to_string(),
+        available_ram_mb: 8000,
+        cpu_pressure_pct: 10.0,
+        preferred_cloud_provider: "openai".to_string(),
+        has_cloud_credentials: true,
+    };
+
+    let res = AiRouter::select_route(&request, &ctx_offline);
+    assert!(
+        res.is_err(),
+        "Must reject with error when local worker is offline in LOCAL_ONLY mode"
+    );
+    match res.unwrap_err() {
+        nexora_ai::AiError::LocalWorkerOffline(_) => {}
+        other => panic!("Expected LocalWorkerOffline error, got: {:?}", other),
+    }
+
+    // Case 2: LOCAL_ONLY when local worker is online -> Routes to local_sidecar with privacy_enforced = true
+    let ctx_online = RoutingContext {
+        is_local_model_ready: true,
+        ..ctx_offline
+    };
+    let dec = AiRouter::select_route(&request, &ctx_online)
+        .expect("LOCAL_ONLY should succeed when local is ready");
+    assert!(dec.is_local);
+    assert!(dec.privacy_enforced);
+    assert_eq!(dec.selected_provider_id, "local_sidecar");
+}
+
+#[tokio::test]
+async fn test_offline_only_privacy_switch_blocks_cloud() {
+    let request = CompletionRequest {
+        model: "default".to_string(),
+        messages: vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Classify this image".to_string(),
+        }],
+        temperature: None,
+        max_tokens: None,
+        stream: false,
+    };
+
+    // When offline_only_mode = true, even in CLOUD_ONLY mode, cloud calls are strictly prohibited
+    let ctx_cloud_with_privacy = RoutingContext {
+        mode: RoutingMode::CloudOnly,
+        offline_only_mode: true,
+        is_internet_available: true,
+        is_local_model_ready: true,
+        local_active_model: "qwen-2.5-1.5b-instruct".to_string(),
+        available_ram_mb: 8000,
+        cpu_pressure_pct: 10.0,
+        preferred_cloud_provider: "openai".to_string(),
+        has_cloud_credentials: true,
+    };
+
+    let res = AiRouter::select_route(&request, &ctx_cloud_with_privacy);
+    assert!(res.is_err());
+    match res.unwrap_err() {
+        nexora_ai::AiError::PrivacyViolation(_) => {}
+        other => panic!("Expected PrivacyViolation, got: {:?}", other),
+    }
 }

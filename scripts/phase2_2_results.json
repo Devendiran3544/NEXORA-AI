@@ -1,0 +1,69 @@
+{
+  "audit_phase": "2.2",
+  "timestamp": 1795183295.2305605,
+  "hardware_specs": {
+    "target_machine": "Windows 11 x64",
+    "cpu": "AMD Ryzen 3 3300U (4 Cores / 4 Threads)",
+    "gpu": "AMD Radeon Vega Integrated Graphics",
+    "total_ram_gb": 12.0,
+    "clamped_threads": 3,
+    "max_context": 2048,
+    "configured_admission_ceiling_mb": 2048,
+    "watchdog_rss_threshold_mb": 2200,
+    "job_object_hard_limit_mb": 2600,
+    "os_safety_reserve_mb": 1500
+  },
+  "verifications": {
+    "containment_status": {
+      "sidecar_status": "healthy",
+      "baseline_rss_mb": 25.65,
+      "watchdog_active": true,
+      "watchdog_ceiling_mb": 2200.0,
+      "job_object_active": false
+    },
+    "model_admission": {
+      "model_path": "E:\\NEXORA AI\\.nexora\\models\\qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "weights_mb": 1065.56,
+      "kv_cache_mb": 160.0,
+      "overhead_mb": 350,
+      "estimated_total_mb": 1575,
+      "admission_ceiling_mb": 2048,
+      "admission_approved": true
+    },
+    "model_load_and_containment": {
+      "load_duration_seconds": 29.436,
+      "job_object_assigned": true,
+      "backend_pid": 22124,
+      "post_load_rss_mb": 1563.68,
+      "threads_clamped": 3,
+      "context_clamped": 2048
+    },
+    "duplicate_process_prevention": {
+      "old_pid": 22124,
+      "new_pid": 24204,
+      "old_process_reaped": true
+    },
+    "inference_telemetry": {
+      "token_count": 216,
+      "ttft_seconds": 3.874,
+      "total_generation_seconds": 333.619,
+      "tokens_per_second": 0.66,
+      "peak_rss_mb": 1627.75,
+      "watchdog_tripped": false,
+      "response_snippet": "An electric motor works by converting electrical energy into mechanical energy. Here are five numbered points:\n\n1. **Electric Current**: An electric m..."
+    },
+    "model_unload": {
+      "duration_seconds": 0.869,
+      "ram_before_mb": 1627.75,
+      "ram_after_mb": 28.13,
+      "ram_reclaimed_mb": 1599.62
+    },
+    "offline_security": {
+      "loopback_isolated": true,
+      "sidecar_bind": "127.0.0.1:8092",
+      "backend_bind": "127.0.0.1:8095",
+      "wan_egress_logic": false,
+      "physical_airgap_status": "NOT VERIFIED (Standard Sandbox Mode lacks CIM network adapter permissions; manual runbook provided)"
+    }
+  }
+}
