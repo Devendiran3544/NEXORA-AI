@@ -409,3 +409,398 @@ async fn test_offline_only_privacy_switch_blocks_cloud() {
         other => panic!("Expected PrivacyViolation, got: {:?}", other),
     }
 }
+
+// ============================================================================
+// Phase 2.3: Mock Provider End-to-End Routing & Cloud Non-Invocation Tests
+// ============================================================================
+
+use async_trait::async_trait;
+use nexora_ai::provider::{CompletionResponse, LlmProvider, ProviderHealth, StreamChunk};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+struct MockInstrumentedCloud {
+    id: String,
+    call_count: Arc<AtomicUsize>,
+    received_prompts: Arc<Mutex<Vec<String>>>,
+}
+
+impl MockInstrumentedCloud {
+    fn new(id: &str) -> (Self, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                id: id.to_string(),
+                call_count: count.clone(),
+                received_prompts: prompts.clone(),
+            },
+            count,
+            prompts,
+        )
+    }
+}
+
+#[async_trait]
+impl LlmProvider for MockInstrumentedCloud {
+    fn provider_id(&self) -> &str {
+        &self.id
+    }
+    fn display_name(&self) -> &str {
+        "Mock Instrumented Cloud"
+    }
+    fn is_local(&self) -> bool {
+        false
+    }
+    async fn complete(
+        &self,
+        request: CompletionRequest,
+    ) -> nexora_ai::AiResult<CompletionResponse> {
+        self.call_count.fetch_add(1, Ordering::SeqCst);
+        let mut p = self.received_prompts.lock().await;
+        for m in &request.messages {
+            p.push(m.content.clone());
+        }
+        Ok(CompletionResponse {
+            content: "Mock cloud response".to_string(),
+            model: request.model,
+            prompt_tokens: 12,
+            completion_tokens: 8,
+            latency_ms: 45,
+        })
+    }
+    async fn stream_complete(
+        &self,
+        request: CompletionRequest,
+        _chunk_tx: tokio::sync::mpsc::Sender<StreamChunk>,
+    ) -> nexora_ai::AiResult<CompletionResponse> {
+        self.complete(request).await
+    }
+    async fn health_check(&self) -> nexora_ai::AiResult<ProviderHealth> {
+        Ok(ProviderHealth {
+            provider_id: self.id.clone(),
+            is_available: true,
+            latency_ms: Some(15),
+            message: "Mock cloud operational".to_string(),
+        })
+    }
+}
+
+struct MockInstrumentedLocal {
+    is_ready: bool,
+    fail_on_complete: bool,
+    call_count: Arc<AtomicUsize>,
+}
+
+impl MockInstrumentedLocal {
+    fn new(is_ready: bool, fail_on_complete: bool) -> (Self, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                is_ready,
+                fail_on_complete,
+                call_count: count.clone(),
+            },
+            count,
+        )
+    }
+}
+
+#[async_trait]
+impl LlmProvider for MockInstrumentedLocal {
+    fn provider_id(&self) -> &str {
+        "local_sidecar"
+    }
+    fn display_name(&self) -> &str {
+        "Mock Local Sidecar"
+    }
+    fn is_local(&self) -> bool {
+        true
+    }
+    async fn complete(
+        &self,
+        request: CompletionRequest,
+    ) -> nexora_ai::AiResult<CompletionResponse> {
+        self.call_count.fetch_add(1, Ordering::SeqCst);
+        if self.fail_on_complete {
+            return Err(nexora_ai::AiError::LocalWorkerOffline(
+                "Simulated local worker engine crash during execution".to_string(),
+            ));
+        }
+        Ok(CompletionResponse {
+            content: "Mock local response".to_string(),
+            model: request.model,
+            prompt_tokens: 10,
+            completion_tokens: 6,
+            latency_ms: 12,
+        })
+    }
+    async fn stream_complete(
+        &self,
+        request: CompletionRequest,
+        _chunk_tx: tokio::sync::mpsc::Sender<StreamChunk>,
+    ) -> nexora_ai::AiResult<CompletionResponse> {
+        self.complete(request).await
+    }
+    async fn health_check(&self) -> nexora_ai::AiResult<ProviderHealth> {
+        Ok(ProviderHealth {
+            provider_id: "local_sidecar".to_string(),
+            is_available: self.is_ready,
+            latency_ms: Some(1),
+            message: "Mock local status".to_string(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn test_orchestrator_mock_cloud_never_invoked_in_local_only() {
+    let orchestrator = AiOrchestrator::new();
+    orchestrator.set_routing_mode(RoutingMode::LocalOnly).await;
+
+    // Register instrumented mock cloud provider for "openai"
+    let (mock_cloud, cloud_calls, cloud_prompts) = MockInstrumentedCloud::new("openai");
+    orchestrator.register_provider(Arc::new(mock_cloud)).await;
+
+    // Register successful mock local provider
+    let (mock_local, local_calls) = MockInstrumentedLocal::new(true, false);
+    orchestrator.register_provider(Arc::new(mock_local)).await;
+
+    let secret_prompt = "CONFIDENTIAL LOCAL FINANCIAL DATA 987654";
+    let request = CompletionRequest {
+        model: "qwen-2.5-1.5b-instruct".to_string(),
+        messages: vec![ChatMessage {
+            role: "user".to_string(),
+            content: secret_prompt.to_string(),
+        }],
+        temperature: Some(0.2),
+        max_tokens: Some(100),
+        stream: false,
+    };
+
+    let res = orchestrator
+        .execute_routed_completion(request, false, true, 6000, 15.0)
+        .await;
+
+    assert!(
+        res.is_ok(),
+        "Local execution should succeed: {:?}",
+        res.err()
+    );
+    let (resp, decision) = res.unwrap();
+    assert_eq!(decision.selected_provider_id, "local_sidecar");
+    assert!(decision.is_local);
+    assert!(decision.privacy_enforced);
+    assert_eq!(resp.content, "Mock local response");
+
+    // CRITICAL ASSERTIONS:
+    // 1. Local provider was called exactly once
+    assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+    // 2. Cloud provider was NEVER invoked (0 calls)
+    assert_eq!(cloud_calls.load(Ordering::SeqCst), 0);
+    // 3. Cloud provider NEVER received the secret prompt
+    let prompts = cloud_prompts.lock().await;
+    assert!(prompts.is_empty());
+}
+
+#[tokio::test]
+async fn test_orchestrator_mock_cloud_never_invoked_on_local_failure() {
+    let orchestrator = AiOrchestrator::new();
+    orchestrator.set_routing_mode(RoutingMode::LocalOnly).await;
+
+    let (mock_cloud, cloud_calls, cloud_prompts) = MockInstrumentedCloud::new("openai");
+    orchestrator.register_provider(Arc::new(mock_cloud)).await;
+
+    // Case 1: Local is ready during routing, but fails during execution (mid-inference crash)
+    let (mock_local, local_calls) = MockInstrumentedLocal::new(true, true);
+    orchestrator.register_provider(Arc::new(mock_local)).await;
+
+    let sensitive_prompt = "DO NOT LEAK: SYSTEM TOP SECRET PASSCODE";
+    let request = CompletionRequest {
+        model: "qwen-2.5-1.5b-instruct".to_string(),
+        messages: vec![ChatMessage {
+            role: "user".to_string(),
+            content: sensitive_prompt.to_string(),
+        }],
+        temperature: Some(0.2),
+        max_tokens: Some(100),
+        stream: false,
+    };
+
+    let res = orchestrator
+        .execute_routed_completion(request.clone(), false, true, 6000, 15.0)
+        .await;
+
+    // Must return error - NEVER fallback to cloud
+    assert!(
+        res.is_err(),
+        "Must fail when local worker fails in LocalOnly"
+    );
+    let err = res.err().unwrap();
+    assert!(
+        matches!(err, nexora_ai::AiError::LocalWorkerOffline(_)),
+        "Expected LocalWorkerOffline, got: {:?}",
+        err
+    );
+
+    // CRITICAL ASSERTIONS:
+    // 1. Local was called
+    assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+    // 2. Cloud was NEVER contacted (0 calls)
+    assert_eq!(cloud_calls.load(Ordering::SeqCst), 0);
+    // 3. Sensitive prompt was NEVER sent to cloud
+    let prompts = cloud_prompts.lock().await;
+    assert!(prompts.is_empty());
+    drop(prompts);
+
+    // Case 2: Local worker is reported offline before routing -> rejected at routing time
+    let (mock_offline, offline_calls) = MockInstrumentedLocal::new(false, false);
+    orchestrator.register_provider(Arc::new(mock_offline)).await;
+
+    let res2 = orchestrator
+        .execute_routed_completion(request, false, true, 6000, 15.0)
+        .await;
+
+    assert!(res2.is_err());
+    assert_eq!(offline_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(cloud_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn test_orchestrator_mock_cloud_never_invoked_in_auto_hybrid_when_offline_privacy_active() {
+    let orchestrator = AiOrchestrator::new();
+    assert_eq!(
+        orchestrator.get_routing_mode().await,
+        RoutingMode::AutoHybrid
+    );
+
+    let (mock_cloud, cloud_calls, cloud_prompts) = MockInstrumentedCloud::new("openai");
+    orchestrator.register_provider(Arc::new(mock_cloud)).await;
+
+    let (mock_local, local_calls) = MockInstrumentedLocal::new(true, false);
+    orchestrator.register_provider(Arc::new(mock_local)).await;
+
+    // Prompt contains code / complex keywords that would normally prefer cloud under AutoHybrid
+    let code_prompt = "```rust\nfn calculate_fibonacci(n: u64) -> u64 { ... }\n``` Analyze step-by-step and prove correctness.";
+    let request = CompletionRequest {
+        model: "default".to_string(),
+        messages: vec![ChatMessage {
+            role: "user".to_string(),
+            content: code_prompt.to_string(),
+        }],
+        temperature: Some(0.2),
+        max_tokens: Some(200),
+        stream: false,
+    };
+
+    // offline_only_mode = true, internet is available, but privacy switch is active
+    let res = orchestrator
+        .execute_routed_completion(request, true, true, 6000, 10.0)
+        .await;
+
+    assert!(
+        res.is_ok(),
+        "Should route to local engine under offline privacy: {:?}",
+        res.err()
+    );
+    let (resp, decision) = res.unwrap();
+    assert_eq!(decision.selected_provider_id, "local_sidecar");
+    assert!(decision.is_local);
+    assert!(decision.privacy_enforced);
+    assert_eq!(resp.content, "Mock local response");
+
+    // Verification:
+    assert_eq!(local_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(cloud_calls.load(Ordering::SeqCst), 0);
+    let prompts = cloud_prompts.lock().await;
+    assert!(prompts.is_empty());
+}
+
+#[tokio::test]
+async fn test_orchestrator_cloud_only_invokes_mock_cloud_when_permitted() {
+    let orchestrator = AiOrchestrator::new();
+    orchestrator.set_routing_mode(RoutingMode::CloudOnly).await;
+    orchestrator.set_active_provider("openai").await.unwrap();
+
+    let (mock_cloud, cloud_calls, cloud_prompts) = MockInstrumentedCloud::new("openai");
+    orchestrator.register_provider(Arc::new(mock_cloud)).await;
+
+    let (mock_local, local_calls) = MockInstrumentedLocal::new(true, false);
+    orchestrator.register_provider(Arc::new(mock_local)).await;
+
+    let prompt = "Explain quantum physics in brief.";
+    let request = CompletionRequest {
+        model: "gpt-4o-mini".to_string(),
+        messages: vec![ChatMessage {
+            role: "user".to_string(),
+            content: prompt.to_string(),
+        }],
+        temperature: Some(0.5),
+        max_tokens: Some(150),
+        stream: false,
+    };
+
+    let res = orchestrator
+        .execute_routed_completion(request, false, true, 6000, 10.0)
+        .await;
+
+    assert!(
+        res.is_ok(),
+        "CLOUD_ONLY should succeed when credentials and internet exist: {:?}",
+        res.err()
+    );
+    let (resp, decision) = res.unwrap();
+    assert_eq!(decision.selected_provider_id, "openai");
+    assert!(!decision.is_local);
+    assert_eq!(resp.content, "Mock cloud response");
+
+    assert_eq!(cloud_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(local_calls.load(Ordering::SeqCst), 0);
+    let prompts = cloud_prompts.lock().await;
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0], prompt);
+}
+
+#[tokio::test]
+async fn test_orchestrator_cloud_only_fails_and_does_not_invoke_mock_cloud_in_offline_mode() {
+    let orchestrator = AiOrchestrator::new();
+    orchestrator.set_routing_mode(RoutingMode::CloudOnly).await;
+    orchestrator.set_active_provider("openai").await.unwrap();
+
+    let (mock_cloud, cloud_calls, _) = MockInstrumentedCloud::new("openai");
+    orchestrator.register_provider(Arc::new(mock_cloud)).await;
+
+    let (mock_local, local_calls) = MockInstrumentedLocal::new(true, false);
+    orchestrator.register_provider(Arc::new(mock_local)).await;
+
+    let request = CompletionRequest {
+        model: "gpt-4o-mini".to_string(),
+        messages: vec![ChatMessage {
+            role: "user".to_string(),
+            content: "Hello cloud".to_string(),
+        }],
+        temperature: None,
+        max_tokens: None,
+        stream: false,
+    };
+
+    // offline_only_mode = true
+    let res = orchestrator
+        .execute_routed_completion(request, true, true, 6000, 10.0)
+        .await;
+
+    assert!(
+        res.is_err(),
+        "Must fail with PrivacyViolation when CLOUD_ONLY runs with offline_only = true"
+    );
+    let err = res.err().unwrap();
+    assert!(
+        matches!(err, nexora_ai::AiError::PrivacyViolation(_)),
+        "Expected PrivacyViolation, got: {:?}",
+        err
+    );
+
+    // Zero calls to both cloud and local
+    assert_eq!(cloud_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(local_calls.load(Ordering::SeqCst), 0);
+}

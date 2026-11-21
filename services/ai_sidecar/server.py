@@ -356,12 +356,19 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
 
         if parsed.path in ("/health", "/"):
             with STATE_LOCK:
+                is_alive = LLAMA_SERVER_PROC is not None and LLAMA_SERVER_PROC.poll() is None
+                if ACTIVE_MODEL["model_id"] and not is_alive:
+                    ACTIVE_MODEL["model_id"] = None
+                    ACTIVE_MODEL["model_path"] = None
+                    if not ACTIVE_MODEL.get("unloaded_reason"):
+                        ACTIVE_MODEL["unloaded_reason"] = "BACKEND_TERMINATED"
+
                 model_id = ACTIVE_MODEL["model_id"]
                 model_path = ACTIVE_MODEL["model_path"]
                 n_threads = ACTIVE_MODEL["n_threads"]
                 n_ctx = ACTIVE_MODEL["n_ctx"]
                 unloaded_reason = ACTIVE_MODEL.get("unloaded_reason")
-                proc_pid = LLAMA_SERVER_PROC.pid if LLAMA_SERVER_PROC and LLAMA_SERVER_PROC.poll() is None else None
+                proc_pid = LLAMA_SERVER_PROC.pid if is_alive else None
                 job_active = LLAMA_JOB_OBJECT is not None
 
             resp = {
@@ -386,12 +393,19 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
 
         if parsed.path in ("/v1/models/active", "/models/active"):
             with STATE_LOCK:
+                is_alive = LLAMA_SERVER_PROC is not None and LLAMA_SERVER_PROC.poll() is None
+                if ACTIVE_MODEL["model_id"] and not is_alive:
+                    ACTIVE_MODEL["model_id"] = None
+                    ACTIVE_MODEL["model_path"] = None
+                    if not ACTIVE_MODEL.get("unloaded_reason"):
+                        ACTIVE_MODEL["unloaded_reason"] = "BACKEND_TERMINATED"
+
                 resp = {
                     "active_model_id": ACTIVE_MODEL["model_id"],
                     "model_path": ACTIVE_MODEL["model_path"],
                     "n_threads": ACTIVE_MODEL["n_threads"],
                     "n_ctx": ACTIVE_MODEL["n_ctx"],
-                    "is_loaded": ACTIVE_MODEL["model_id"] is not None,
+                    "is_loaded": ACTIVE_MODEL["model_id"] is not None and is_alive,
                     "watchdog_tripped": WATCHDOG_TRIPPED,
                     "unloaded_reason": ACTIVE_MODEL.get("unloaded_reason"),
                 }
@@ -453,6 +467,21 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 self.send_cors_and_headers(400)
                 self.wfile.write(json.dumps({"error": f"Failed to inspect GGUF model: {str(e)}"}).encode("utf-8"))
+                return
+
+            # Hardware-Aware Pre-Admission Check
+            file_size_bytes = header_info.get("file_size_bytes", 0)
+            weights_mb = file_size_bytes / (1024 * 1024)
+            kv_cache_mb = (n_ctx * 80) / 1024
+            overhead_mb = 350
+            estimated_ram_mb = int(weights_mb + kv_cache_mb + overhead_mb)
+
+            admission_ceiling = int(data.get("admission_ceiling_mb", 2048))
+            if estimated_ram_mb > admission_ceiling:
+                self.send_cors_and_headers(400)
+                self.wfile.write(json.dumps({
+                    "error": f"Model admission rejected: Estimated {estimated_ram_mb} MB exceeds admission ceiling of {admission_ceiling} MB."
+                }).encode("utf-8"))
                 return
 
             with STATE_LOCK:
@@ -525,6 +554,7 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                 "header": header_info,
                 "n_threads": n_threads,
                 "n_ctx": n_ctx,
+                "estimated_ram_mb": estimated_ram_mb,
                 "job_object_assigned": job_assigned,
                 "max_runtime_rss_mb": MAX_RUNTIME_RSS_MB,
             }).encode("utf-8"))
@@ -556,7 +586,12 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
         # --- Route: /v1/chat/completions ---
         elif parsed.path == "/v1/chat/completions":
             with STATE_LOCK:
-                if not ACTIVE_MODEL["model_id"] or LLAMA_SERVER_PROC is None or LLAMA_SERVER_PROC.poll() is not None:
+                is_alive = LLAMA_SERVER_PROC is not None and LLAMA_SERVER_PROC.poll() is None
+                if not ACTIVE_MODEL["model_id"] or not is_alive:
+                    if ACTIVE_MODEL["model_id"] and not is_alive:
+                        ACTIVE_MODEL["model_id"] = None
+                        ACTIVE_MODEL["model_path"] = None
+                        ACTIVE_MODEL["unloaded_reason"] = "BACKEND_TERMINATED"
                     self.send_cors_and_headers(400)
                     self.wfile.write(json.dumps({"error": "No model is currently loaded. Please load a model first."}).encode("utf-8"))
                     return
@@ -621,7 +656,12 @@ def run_sidecar(port=8080, host="127.0.0.1", token="", max_rss=MAX_RUNTIME_RSS_M
     MAX_RUNTIME_RSS_MB = float(max_rss)
 
     server_address = (host, port)
-    httpd = ThreadingHTTPServer(server_address, NexoraSidecarHandler)
+    try:
+        ThreadingHTTPServer.allow_reuse_address = False
+        httpd = ThreadingHTTPServer(server_address, NexoraSidecarHandler)
+    except OSError as e:
+        print(f"[NEXORA AI Sidecar FATAL] Port {port} binding failed: {e}", file=sys.stderr)
+        sys.exit(1)
     httpd.daemon_threads = True
 
     # Launch background memory watchdog

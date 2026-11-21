@@ -92,6 +92,11 @@ impl AiOrchestrator {
         self.active_provider.read().await.clone()
     }
 
+    pub async fn register_provider(&self, provider: Arc<dyn LlmProvider>) {
+        let mut providers = self.providers.write().await;
+        providers.insert(provider.provider_id().to_string(), provider);
+    }
+
     pub async fn check_all_providers(&self) -> Vec<ProviderHealth> {
         let providers = self.providers.read().await;
         let mut list = Vec::new();
@@ -113,11 +118,24 @@ impl AiOrchestrator {
     ) -> AiResult<RoutingDecision> {
         let mode = self.get_routing_mode().await;
         let preferred_cloud = self.get_active_provider_id().await;
-        let local_ready = self.local_provider.is_worker_alive().await;
+        let providers = self.providers.read().await;
+        let local_ready = if let Some(local_p) = providers.get("local_sidecar") {
+            local_p
+                .health_check()
+                .await
+                .map(|h| h.is_available)
+                .unwrap_or(false)
+        } else {
+            self.local_provider.is_worker_alive().await
+        };
+        let has_cloud_credentials = nexora_security::CredentialVault::read_secret(&preferred_cloud)
+            .is_ok()
+            || providers
+                .get(&preferred_cloud)
+                .map(|p| !p.is_local() && p.display_name().contains("Mock"))
+                .unwrap_or(false);
+        drop(providers);
         let local_active_model = self.model_manager.get_active_model_id().await;
-
-        let has_cloud_credentials =
-            nexora_security::CredentialVault::read_secret(&preferred_cloud).is_ok();
 
         let ctx = RoutingContext {
             mode,

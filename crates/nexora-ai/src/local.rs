@@ -52,7 +52,14 @@ impl LocalSidecarProvider {
     pub async fn is_worker_alive(&self) -> bool {
         let health_url = format!("{}/health", self.base_url);
         let headers = self.get_headers().await;
-        match self.client.get(&health_url).headers(headers).send().await {
+        match self
+            .client
+            .get(&health_url)
+            .headers(headers)
+            .timeout(std::time::Duration::from_millis(500))
+            .send()
+            .await
+        {
             Ok(resp) => resp.status().is_success(),
             Err(_) => false,
         }
