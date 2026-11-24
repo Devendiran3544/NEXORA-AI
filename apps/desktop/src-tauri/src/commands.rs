@@ -6,6 +6,7 @@ use nexora_core::{AppConfig, CoreEngine, HardwareWatchdog, SystemHealth};
 use nexora_modules::{ModuleRegistry, ModuleSummary};
 use nexora_security::{AuditLogger, Capability, CredentialVault, InputValidator, PermissionGuard};
 use nexora_storage::{ConversationSummary, NewMessage, StorageEngine};
+use nexora_voice::{AudioDeviceInfo, VoiceConfig, VoiceManager, VoiceStatus};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::State;
@@ -33,6 +34,7 @@ pub struct AppState {
     pub audit: Arc<AuditLogger>,
     pub permissions: Arc<PermissionGuard>,
     pub sidecar: Arc<SidecarProcessManager>,
+    pub voice_manager: Arc<VoiceManager>,
 }
 
 // ============================================================================
@@ -858,4 +860,156 @@ pub async fn stop_local_sidecar(state: State<'_, AppState>) -> Result<IpcRespons
             }),
         }),
     }
+}
+
+// ============================================================================
+// Voice & Audio Commands (Phase 3.2)
+// ============================================================================
+
+#[tauri::command]
+pub async fn voice_start_capture(
+    state: State<'_, AppState>,
+    device_name: Option<String>,
+) -> Result<IpcResponse<VoiceStatus>, String> {
+    if let Err(err) = state
+        .permissions
+        .check("nexora.desktop", Capability::VoiceAudioIo)
+    {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "PERMISSION_DENIED".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
+    match state.voice_manager.start_capture(device_name.clone()).await {
+        Ok(_) => {
+            let status = state.voice_manager.status().await;
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "VOICE_START_CAPTURE",
+                &status.device_name,
+                "SUCCESS",
+                "{}",
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(status),
+                error: None,
+            })
+        }
+        Err(err) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "VOICE_START_CAPTURE",
+                device_name.as_deref().unwrap_or("default"),
+                "FAILURE",
+                &format!("{{\"error\":\"{}\"}}", err),
+            );
+            Ok(IpcResponse {
+                success: false,
+                data: None,
+                error: Some(IpcError {
+                    code: "VOICE_CAPTURE_ERROR".to_string(),
+                    message: err.to_string(),
+                    details: None,
+                }),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn voice_stop_capture(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<VoiceStatus>, String> {
+    if let Err(err) = state
+        .permissions
+        .check("nexora.desktop", Capability::VoiceAudioIo)
+    {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "PERMISSION_DENIED".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
+    match state.voice_manager.stop_capture().await {
+        Ok(_) => {
+            let status = state.voice_manager.status().await;
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "VOICE_STOP_CAPTURE",
+                &status.device_name,
+                "SUCCESS",
+                "{}",
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(status),
+                error: None,
+            })
+        }
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "VOICE_STOP_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn voice_get_status(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<VoiceStatus>, String> {
+    let status = state.voice_manager.status().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(status),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn voice_list_devices(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<AudioDeviceInfo>>, String> {
+    let devices = state.voice_manager.list_devices();
+    Ok(IpcResponse {
+        success: true,
+        data: Some(devices),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn voice_update_config(
+    state: State<'_, AppState>,
+    rnnoise_enabled: Option<bool>,
+    vad_sensitivity: Option<f32>,
+) -> Result<IpcResponse<VoiceConfig>, String> {
+    if let Some(enabled) = rnnoise_enabled {
+        state.voice_manager.set_rnnoise_enabled(enabled).await;
+    }
+    if let Some(sens) = vad_sensitivity {
+        state.voice_manager.set_vad_sensitivity(sens).await;
+    }
+    let config = state.voice_manager.config().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(config),
+        error: None,
+    })
 }

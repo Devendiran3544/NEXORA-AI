@@ -1,0 +1,15 @@
+[package]
+name = "nexora-voice"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+cpal = { version = "0.15", default-features = false }
+nnnoiseless = "0.5"
+crossbeam-channel = "0.5"

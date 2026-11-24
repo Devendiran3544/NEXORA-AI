@@ -4,6 +4,7 @@ members = [
     "crates/nexora-core",
     "crates/nexora-security",
     "crates/nexora-ai",
+    "crates/nexora-voice",
     "crates/nexora-storage",
     "crates/nexora-modules",
     "tests",

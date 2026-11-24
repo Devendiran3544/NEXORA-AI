@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   AppConfig,
+  AudioDeviceInfo,
   ChatMessage,
   ConversationSummary,
   ModelMetadata,
@@ -11,6 +12,8 @@ import {
   StorageUsageReport,
   SystemHealth,
   UiMode,
+  VoiceStatus,
+  VoiceTelemetryEvent,
 } from '@nexora/shared-types';
 import { IpcClient } from '../services/ipcClient';
 
@@ -63,6 +66,21 @@ interface AppStoreState {
   loadRoutingMode: () => Promise<void>;
   updateRoutingMode: (mode: RoutingMode) => Promise<void>;
   checkProvidersHealth: () => Promise<void>;
+
+  // Voice & Audio Subsystem (Phase 3.2)
+  voiceStatus: VoiceStatus | null;
+  voiceDevices: AudioDeviceInfo[];
+  isVoiceActive: boolean;
+  audioLevelDbfs: number;
+  isSpeechDetected: boolean;
+  rnnoiseEnabled: boolean;
+  vadSensitivity: number;
+  startVoice: (deviceName?: string) => Promise<void>;
+  stopVoice: () => Promise<void>;
+  loadVoiceDevices: () => Promise<void>;
+  updateVoiceSettings: (rnnoise?: boolean, vadSensitivity?: number) => Promise<void>;
+  handleVoiceTelemetry: (event: VoiceTelemetryEvent) => void;
+  initVoiceListener: () => Promise<(() => void) | undefined>;
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -365,5 +383,102 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     } catch (err) {
       console.error('Failed to check provider health:', err);
     }
+  },
+
+  // Voice & Audio Subsystem (Phase 3.2)
+  voiceStatus: null,
+  voiceDevices: [],
+  isVoiceActive: false,
+  audioLevelDbfs: -100.0,
+  isSpeechDetected: false,
+  rnnoiseEnabled: true,
+  vadSensitivity: 0.5,
+
+  startVoice: async (deviceName?: string) => {
+    try {
+      const status = await IpcClient.startVoiceCapture(deviceName);
+      set({
+        voiceStatus: status,
+        isVoiceActive: status.state === 'listening' || status.state === 'speech_detected',
+        rnnoiseEnabled: status.rnnoise_enabled,
+        vadSensitivity: status.vad_sensitivity,
+      });
+    } catch (err) {
+      console.error('Failed to start voice capture:', err);
+      throw err;
+    }
+  },
+
+  stopVoice: async () => {
+    try {
+      const status = await IpcClient.stopVoiceCapture();
+      set({
+        voiceStatus: status,
+        isVoiceActive: false,
+        isSpeechDetected: false,
+        audioLevelDbfs: -100.0,
+      });
+    } catch (err) {
+      console.error('Failed to stop voice capture:', err);
+    }
+  },
+
+  loadVoiceDevices: async () => {
+    try {
+      const devices = await IpcClient.listVoiceDevices();
+      set({ voiceDevices: devices });
+    } catch (err) {
+      console.error('Failed to list voice devices:', err);
+    }
+  },
+
+  updateVoiceSettings: async (rnnoise?: boolean, vadSensitivity?: number) => {
+    try {
+      const config = await IpcClient.updateVoiceConfig(rnnoise, vadSensitivity);
+      set((state) => ({
+        rnnoiseEnabled: config.rnnoise_enabled,
+        vadSensitivity: config.vad_sensitivity,
+        voiceStatus: state.voiceStatus
+          ? {
+              ...state.voiceStatus,
+              rnnoise_enabled: config.rnnoise_enabled,
+              vad_sensitivity: config.vad_sensitivity,
+            }
+          : null,
+      }));
+    } catch (err) {
+      console.error('Failed to update voice config:', err);
+    }
+  },
+
+  handleVoiceTelemetry: (event: VoiceTelemetryEvent) => {
+    set((state) => ({
+      audioLevelDbfs: event.audio_level_dbfs,
+      isSpeechDetected: event.is_speech,
+      isVoiceActive: event.state === 'listening' || event.state === 'speech_detected',
+      voiceStatus: state.voiceStatus
+        ? {
+            ...state.voiceStatus,
+            state: event.state,
+            is_speech_active: event.is_speech,
+            audio_level_dbfs: event.audio_level_dbfs,
+          }
+        : null,
+    }));
+  },
+
+  initVoiceListener: async () => {
+    if (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)) {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const unlisten = await listen<VoiceTelemetryEvent>('voice-telemetry', (event) => {
+          get().handleVoiceTelemetry(event.payload);
+        });
+        return unlisten;
+      } catch (err) {
+        console.warn('Tauri event listen not available:', err);
+      }
+    }
+    return undefined;
   },
 }));

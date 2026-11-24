@@ -236,3 +236,46 @@ export interface IpcResponse<T> {
     details?: string;
   };
 }
+
+// --- 8. Voice & Audio Subsystem (Phase 3.2) ---
+export type AudioState =
+  | 'idle'
+  | 'device_initializing'
+  | 'listening'
+  | 'speech_detected'
+  | 'stopping'
+  | 'error';
+
+export interface AudioDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+  channels: number;
+  sample_rate: number;
+}
+
+export interface VoiceConfig {
+  sample_rate: number;
+  channels: number;
+  rnnoise_enabled: boolean;
+  vad_sensitivity: number;
+  selected_device_name?: string;
+}
+
+export interface VoiceStatus {
+  state: AudioState;
+  device_name: string;
+  rnnoise_enabled: boolean;
+  vad_sensitivity: number;
+  is_speech_active: boolean;
+  audio_level_dbfs: number;
+  error_message?: string | null;
+}
+
+export interface VoiceTelemetryEvent {
+  state: AudioState;
+  is_speech: boolean;
+  audio_level_dbfs: number;
+  speech_probability: number;
+  state_changed: boolean;
+}

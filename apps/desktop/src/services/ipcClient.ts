@@ -1,5 +1,6 @@
 import {
   AppConfig,
+  AudioDeviceInfo,
   ChatMessage,
   ConversationSummary,
   CredentialStatus,
@@ -11,6 +12,8 @@ import {
   RoutingMode,
   StorageUsageReport,
   SystemHealth,
+  VoiceConfig,
+  VoiceStatus,
 } from '@nexora/shared-types';
 
 declare global {
@@ -161,6 +164,34 @@ export class IpcClient {
 
   public static async stopLocalSidecar(): Promise<void> {
     return this.invoke<void>('stop_local_sidecar');
+  }
+
+  // --- Voice & Audio Management (Phase 3.2) ---
+
+  public static async startVoiceCapture(deviceName?: string): Promise<VoiceStatus> {
+    return this.invoke<VoiceStatus>('voice_start_capture', { deviceName: deviceName || null });
+  }
+
+  public static async stopVoiceCapture(): Promise<VoiceStatus> {
+    return this.invoke<VoiceStatus>('voice_stop_capture');
+  }
+
+  public static async getVoiceStatus(): Promise<VoiceStatus> {
+    return this.invoke<VoiceStatus>('voice_get_status');
+  }
+
+  public static async listVoiceDevices(): Promise<AudioDeviceInfo[]> {
+    return this.invoke<AudioDeviceInfo[]>('voice_list_devices');
+  }
+
+  public static async updateVoiceConfig(
+    rnnoiseEnabled?: boolean,
+    vadSensitivity?: number
+  ): Promise<VoiceConfig> {
+    return this.invoke<VoiceConfig>('voice_update_config', {
+      rnnoiseEnabled: rnnoiseEnabled !== undefined ? rnnoiseEnabled : null,
+      vadSensitivity: vadSensitivity !== undefined ? vadSensitivity : null,
+    });
   }
 
   // --- Dev Fallback Simulation ---
@@ -384,6 +415,56 @@ export class IpcClient {
           active_inference_threads: 3,
           idle_seconds: 45,
           is_model_loaded: true,
+        } as unknown as T;
+
+      case 'voice_start_capture':
+        return {
+          state: 'listening',
+          device_name: (args?.deviceName as string) || 'Default Microphone (Realtek Audio)',
+          is_speech_active: false,
+          current_level_dbfs: -42.0,
+          speech_probability: 0.05,
+          rnnoise_enabled: true,
+        } as unknown as T;
+
+      case 'voice_stop_capture':
+        return {
+          state: 'idle',
+          device_name: 'Default Microphone (Realtek Audio)',
+          is_speech_active: false,
+          current_level_dbfs: -90.0,
+          speech_probability: 0.0,
+          rnnoise_enabled: true,
+        } as unknown as T;
+
+      case 'voice_get_status':
+        return {
+          state: 'idle',
+          device_name: 'Default Microphone (Realtek Audio)',
+          is_speech_active: false,
+          current_level_dbfs: -90.0,
+          speech_probability: 0.0,
+          rnnoise_enabled: true,
+        } as unknown as T;
+
+      case 'voice_list_devices':
+        return [
+          {
+            id: 'default',
+            name: 'Default Microphone (Realtek Audio)',
+            is_default: true,
+            channels: 2,
+            sample_rate: 48000,
+          },
+        ] as unknown as T;
+
+      case 'voice_update_config':
+        return {
+          sample_rate: 16000,
+          channels: 1,
+          rnnoise_enabled: args?.rnnoiseEnabled !== undefined ? (args.rnnoiseEnabled as boolean) : true,
+          vad_sensitivity: args?.vadSensitivity !== undefined ? (args.vadSensitivity as number) : 0.5,
+          selected_device_name: undefined,
         } as unknown as T;
 
       default:

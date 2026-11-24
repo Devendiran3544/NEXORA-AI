@@ -14,6 +14,7 @@ import {
   Cloud,
   Clock,
   EyeOff,
+  Mic,
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
@@ -23,16 +24,27 @@ export const SettingsView: React.FC = () => {
     routingMode,
     updateRoutingMode,
     loadRoutingMode,
+    voiceStatus,
+    voiceDevices,
+    rnnoiseEnabled,
+    vadSensitivity,
+    updateVoiceSettings,
+    loadVoiceDevices,
+    isVoiceActive,
+    startVoice,
+    stopVoice,
   } = useAppStore();
 
   const [provider, setProvider] = useState<'openai' | 'anthropic' | 'gemini'>('openai');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
+  const [selectedDevice, setSelectedDevice] = useState<string>('');
 
   useEffect(() => {
     loadRoutingMode();
-  }, [loadRoutingMode]);
+    loadVoiceDevices();
+  }, [loadRoutingMode, loadVoiceDevices]);
 
   if (!config) {
     return <div className="p-6 text-sm text-slate-400">Loading settings...</div>;
@@ -225,6 +237,108 @@ export const SettingsView: React.FC = () => {
           >
             <div className="w-4 h-4 rounded-full bg-white shadow-md" />
           </button>
+        </div>
+      </div>
+
+      {/* Audio Foundation & Voice Activity Detection (Phase 3.2) */}
+      <div className="acrylic-card rounded-2xl p-6 border border-white/10 space-y-5">
+        <div className="flex items-center justify-between border-b border-white/5 pb-3">
+          <div className="flex items-center space-x-3 text-slate-100 font-semibold text-sm">
+            <Mic className="w-4 h-4 text-cyan-400" />
+            <span>Audio Capture & Voice Activity Detection (VAD)</span>
+          </div>
+          <span
+            className={`text-[10px] font-mono px-2.5 py-0.5 rounded-full border uppercase ${
+              isVoiceActive
+                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                : 'bg-white/5 text-slate-400 border-white/10'
+            }`}
+          >
+            {voiceStatus ? voiceStatus.state.replace('_', ' ') : 'IDLE'}
+          </span>
+        </div>
+
+        <p className="text-xs text-slate-300 leading-relaxed">
+          Configure real-time Windows microphone capture, pure-Rust RNNoise neural noise suppression, and local Voice Activity Detection. All audio buffers remain strictly ephemeral in RAM.
+        </p>
+
+        <div className="space-y-4">
+          {/* Audio Input Device Selector */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-300 flex items-center justify-between">
+              <span>Input Audio Device (Microphone)</span>
+              <span className="text-[10px] text-slate-400 font-mono">16,000 Hz Canonical Mono</span>
+            </label>
+            <select
+              value={selectedDevice}
+              onChange={(e) => {
+                setSelectedDevice(e.target.value);
+                if (isVoiceActive) {
+                  stopVoice().then(() => startVoice(e.target.value || undefined));
+                }
+              }}
+              className="w-full bg-fluent-surface/80 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 font-mono"
+            >
+              <option value="">Default System Microphone</option>
+              {voiceDevices.map((dev) => (
+                <option key={dev.id} value={dev.name}>
+                  {dev.name} {dev.is_default ? '(System Default)' : ''} — {dev.sample_rate}Hz {dev.channels}ch
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* RNNoise Suppression Toggle */}
+          <div className="flex items-center justify-between pt-2 border-t border-white/5">
+            <div>
+              <p className="text-xs font-medium text-slate-200">
+                RNNoise Neural Noise Suppression
+              </p>
+              <p className="text-[11px] text-fluent-muted">
+                Suppresses fan, typing, and ambient background noise using pure-Rust recurrent network.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => updateVoiceSettings(!rnnoiseEnabled, undefined)}
+              className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors duration-300 ${
+                rnnoiseEnabled ? 'bg-cyan-600 justify-end' : 'bg-slate-700 justify-start'
+              }`}
+            >
+              <div className="w-4 h-4 rounded-full bg-white shadow-md" />
+            </button>
+          </div>
+
+          {/* VAD Sensitivity Slider */}
+          <div className="space-y-1.5 pt-2 border-t border-white/5">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-xs font-medium text-slate-200">
+                  VAD Sensitivity Threshold
+                </p>
+                <p className="text-[11px] text-fluent-muted">
+                  Adaptive energy floor with zero-crossing rate and hysteresis stabilization.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-cyan-400 font-bold">
+                {Math.round(vadSensitivity * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min="0.1"
+              max="0.9"
+              step="0.05"
+              value={vadSensitivity}
+              onChange={(e) => updateVoiceSettings(undefined, parseFloat(e.target.value))}
+              className="w-full accent-cyan-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+            />
+            <div className="flex justify-between text-[10px] text-slate-500 font-mono">
+              <span>0.1 (Loud Speech Only)</span>
+              <span>0.5 (Balanced)</span>
+              <span>0.9 (Sensitive Whispers)</span>
+            </div>
+          </div>
         </div>
       </div>
 

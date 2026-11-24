@@ -9,6 +9,7 @@ use nexora_core::{CoreEngine, EventBus};
 use nexora_modules::{async_trait, ModuleManifest, ModuleRegistry, ModuleUiConfig, NexoraModule};
 use nexora_security::{AuditLogger, Capability, PermissionGuard};
 use nexora_storage::StorageEngine;
+use nexora_voice::VoiceManager;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::info;
@@ -147,12 +148,14 @@ async fn main() {
         StorageEngine::new(None, &master_key).expect("Failed to initialize StorageEngine"),
     );
     let permissions = Arc::new(PermissionGuard::default());
+    let _ = permissions.grant("nexora.desktop", Capability::VoiceAudioIo);
     let audit = Arc::new(AuditLogger::new());
     let orchestrator = Arc::new(AiOrchestrator::new());
     let sidecar = Arc::new(SidecarProcessManager::new(
         8080,
         orchestrator.local_provider(),
     ));
+    let voice_manager = Arc::new(VoiceManager::default());
     let event_bus = EventBus::default();
 
     let modules = Arc::new(ModuleRegistry::new(event_bus, permissions.clone()));
@@ -175,10 +178,23 @@ async fn main() {
         audit,
         permissions,
         sidecar,
+        voice_manager,
     };
 
     tauri::Builder::default()
         .manage(app_state)
+        .setup(|app| {
+            use tauri::{Emitter, Manager};
+            let handle = app.handle().clone();
+            let state = app.state::<AppState>();
+            let mut rx = state.voice_manager.subscribe_telemetry();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(evt) = rx.recv().await {
+                    let _ = handle.emit("voice-telemetry", evt);
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_system_health,
             get_app_config,
@@ -204,6 +220,11 @@ async fn main() {
             get_resource_snapshot,
             start_local_sidecar,
             stop_local_sidecar,
+            voice_start_capture,
+            voice_stop_capture,
+            voice_get_status,
+            voice_list_devices,
+            voice_update_config,
         ])
         .run(tauri::generate_context!())
         .expect("Error while running NEXORA AI desktop application");

@@ -1,17 +1,61 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { Mic, Send, Radio, Activity, X } from 'lucide-react';
+import { Mic, Send, Radio, Activity, X, Volume2, ShieldCheck } from 'lucide-react';
 
 export const HudView: React.FC = () => {
-  const { messages, isThinking, sendMessage, setUiMode, routingMode } = useAppStore();
+  const {
+    messages,
+    isThinking,
+    sendMessage,
+    setUiMode,
+    routingMode,
+    isVoiceActive,
+    isSpeechDetected,
+    audioLevelDbfs,
+    startVoice,
+    stopVoice,
+    loadVoiceDevices,
+    initVoiceListener,
+  } = useAppStore();
+
   const [input, setInput] = useState('');
-  const [isListening, setIsListening] = useState(false);
+
+  useEffect(() => {
+    loadVoiceDevices();
+    const cleanupPromise = initVoiceListener();
+    return () => {
+      cleanupPromise.then((unlisten) => {
+        if (unlisten) unlisten();
+      });
+    };
+  }, [loadVoiceDevices, initVoiceListener]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || isThinking) return;
     sendMessage(input);
     setInput('');
+  };
+
+  const handleMicToggle = async () => {
+    if (isVoiceActive) {
+      await stopVoice();
+    } else {
+      await startVoice();
+    }
+  };
+
+  // Convert dBFS (-90 to 0) to 0-100% for audio meter
+  const levelPercent = Math.min(
+    100,
+    Math.max(0, Math.round(((audioLevelDbfs + 90) / 90) * 100))
+  );
+
+  const getVoiceStateLabel = () => {
+    if (isThinking) return 'AI SYNTHESIZING ON RYZEN 3 3300U...';
+    if (isSpeechDetected) return 'SPEECH DETECTED // INGESTING (16kHz MONO)';
+    if (isVoiceActive) return 'LISTENING (RNNOISE SUPPRESSION ACTIVE)...';
+    return 'AWAITING DIRECTIVE';
   };
 
   return (
@@ -40,6 +84,11 @@ export const HudView: React.FC = () => {
                 <span>ROUTING: {routingMode.toUpperCase()}</span>
                 <span>•</span>
                 <span>AFFINITY: 3/4 CORES</span>
+                <span>•</span>
+                <span className="flex items-center space-x-1 text-emerald-400">
+                  <ShieldCheck className="w-3 h-3 inline" />
+                  <span>LOCAL AUDIO ISOLATION</span>
+                </span>
               </div>
             </div>
           </div>
@@ -59,24 +108,81 @@ export const HudView: React.FC = () => {
           </div>
         </div>
 
-        {/* Center Futuristic AI Visualization Orb */}
+        {/* Center Futuristic AI Visualization Orb & Audio State Badge */}
         <div className="py-4 flex flex-col items-center justify-center">
           <div className="relative flex items-center justify-center w-28 h-28 my-2">
-            <div className={`absolute inset-0 rounded-full border border-cyan-500/30 ${isThinking ? 'animate-spin' : ''}`} />
-            <div className={`absolute inset-2 rounded-full border border-dashed border-blue-400/40 ${isThinking ? 'animate-reverse-spin' : ''}`} />
             <div
-              className={`w-16 h-16 rounded-full bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg transition-all duration-500 ${
+              className={`absolute inset-0 rounded-full border border-cyan-500/30 transition-all duration-300 ${
                 isThinking
-                  ? 'scale-110 shadow-cyan-500/60 animate-pulse'
-                  : 'shadow-cyan-500/20'
+                  ? 'animate-spin border-cyan-400'
+                  : isSpeechDetected
+                  ? 'scale-125 border-emerald-400/80 animate-pulse'
+                  : isVoiceActive
+                  ? 'scale-110 border-cyan-400/60'
+                  : ''
+              }`}
+            />
+            <div
+              className={`absolute inset-2 rounded-full border border-dashed border-blue-400/40 ${
+                isThinking ? 'animate-reverse-spin' : ''
+              }`}
+            />
+            <div
+              className={`w-16 h-16 rounded-full bg-gradient-to-tr flex items-center justify-center shadow-lg transition-all duration-300 ${
+                isSpeechDetected
+                  ? 'from-emerald-400 to-teal-500 scale-125 shadow-emerald-500/60 animate-pulse'
+                  : isVoiceActive
+                  ? 'from-cyan-400 to-blue-500 scale-110 shadow-cyan-500/50'
+                  : isThinking
+                  ? 'from-cyan-500 to-blue-600 scale-110 shadow-cyan-500/60 animate-pulse'
+                  : 'from-cyan-600 to-blue-700 shadow-cyan-500/20'
               }`}
             >
-              <Radio className={`w-8 h-8 text-black ${isListening ? 'animate-bounce' : ''}`} />
+              <Radio
+                className={`w-8 h-8 text-black transition-all ${
+                  isSpeechDetected
+                    ? 'scale-125'
+                    : isVoiceActive
+                    ? 'animate-bounce'
+                    : ''
+                }`}
+              />
             </div>
           </div>
-          <span className="text-[11px] font-mono text-cyan-400/80 tracking-wider">
-            {isThinking ? 'AI SYNTHESIZING ON RYZEN 3 3300U...' : isListening ? 'LISTENING (NOISE CANCELLATION ON)...' : 'AWAITING DIRECTIVE'}
-          </span>
+
+          <div className="flex flex-col items-center space-y-1">
+            <span
+              className={`text-[11px] font-mono tracking-wider transition-colors ${
+                isSpeechDetected
+                  ? 'text-emerald-300 font-bold'
+                  : isVoiceActive
+                  ? 'text-cyan-300'
+                  : 'text-cyan-400/80'
+              }`}
+            >
+              {getVoiceStateLabel()}
+            </span>
+
+            {/* Live Audio Level Meter & Decibels */}
+            {isVoiceActive && (
+              <div className="flex items-center space-x-2 pt-1">
+                <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
+                <div className="w-32 h-1.5 bg-black/60 rounded-full overflow-hidden border border-cyan-500/30">
+                  <div
+                    className={`h-full transition-all duration-75 rounded-full ${
+                      isSpeechDetected
+                        ? 'bg-gradient-to-r from-emerald-400 to-teal-300'
+                        : 'bg-cyan-500'
+                    }`}
+                    style={{ width: `${levelPercent}%` }}
+                  />
+                </div>
+                <span className="text-[10px] font-mono text-cyan-400/70">
+                  {audioLevelDbfs > -99 ? `${audioLevelDbfs.toFixed(1)} dBFS` : 'SILENCE'}
+                </span>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Conversation Stream */}
@@ -107,15 +213,20 @@ export const HudView: React.FC = () => {
         <form onSubmit={handleSubmit} className="pt-3 border-t border-cyan-500/20 flex items-center space-x-2">
           <button
             type="button"
-            onClick={() => setIsListening(!isListening)}
-            className={`p-2.5 rounded-xl border transition-colors ${
-              isListening
-                ? 'bg-red-500/20 border-red-500/50 text-red-400 animate-pulse'
+            onClick={handleMicToggle}
+            className={`p-2.5 rounded-xl border transition-all flex items-center space-x-1.5 ${
+              isSpeechDetected
+                ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 animate-pulse'
+                : isVoiceActive
+                ? 'bg-red-500/20 border-red-500/50 text-red-400'
                 : 'bg-cyan-950/40 border-cyan-500/30 text-cyan-400 hover:bg-cyan-500/20'
             }`}
-            title="Toggle Voice Input"
+            title={isVoiceActive ? 'Stop Microphone Capture' : 'Start Microphone Capture'}
           >
             <Mic className="w-4 h-4" />
+            <span className="text-[10px] font-mono uppercase">
+              {isVoiceActive ? 'REC' : 'MIC'}
+            </span>
           </button>
 
           <input
