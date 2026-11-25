@@ -8,11 +8,15 @@ import {
   Activity,
   X,
   Volume2,
+  VolumeX,
   ShieldCheck,
   AlertCircle,
   Loader2,
   Check,
   Globe,
+  Pause,
+  Play,
+  Square,
 } from 'lucide-react';
 
 export const HudView: React.FC = () => {
@@ -39,6 +43,18 @@ export const HudView: React.FC = () => {
     cancelSttTranscription,
     clearTranscript,
     initSttListeners,
+    ttsStatus,
+    ttsError,
+    ttsSpeakingProgress,
+    refreshTtsStatus,
+    loadTtsVoices,
+    speakText,
+    stopSpeech,
+    pauseSpeech,
+    resumeSpeech,
+    clearTtsQueue,
+    clearTtsError,
+    initTtsListener,
   } = useAppStore();
 
   const [input, setInput] = useState('');
@@ -47,8 +63,11 @@ export const HudView: React.FC = () => {
     loadVoiceDevices();
     refreshSttStatus();
     loadSttModels();
+    refreshTtsStatus();
+    loadTtsVoices();
     const cleanupVoice = initVoiceListener();
     const cleanupStt = initSttListeners();
+    const cleanupTts = initTtsListener();
     return () => {
       cleanupVoice.then((unlisten) => {
         if (unlisten) unlisten();
@@ -56,8 +75,20 @@ export const HudView: React.FC = () => {
       cleanupStt.then((unlisten) => {
         if (unlisten) unlisten();
       });
+      cleanupTts.then((unlisten) => {
+        if (unlisten) unlisten();
+      });
     };
-  }, [loadVoiceDevices, refreshSttStatus, loadSttModels, initVoiceListener, initSttListeners]);
+  }, [
+    loadVoiceDevices,
+    refreshSttStatus,
+    loadSttModels,
+    refreshTtsStatus,
+    loadTtsVoices,
+    initVoiceListener,
+    initSttListeners,
+    initTtsListener,
+  ]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,6 +109,12 @@ export const HudView: React.FC = () => {
   const isLoadingModel = sttStatus?.state === 'loading_model';
   const isSttReady = sttStatus?.state === 'ready' || isTranscribing;
 
+  const ttsState = ttsStatus?.state || 'idle';
+  const isTtsSpeaking = ttsState === 'speaking' || ttsState === 'synthesizing';
+  const isTtsPaused = ttsState === 'paused';
+  const isTtsActive = isTtsSpeaking || isTtsPaused || (ttsStatus?.queued_count ?? 0) > 0;
+  const isTtsOutputAvailable = ttsStatus?.output_available ?? true;
+
   // Convert dBFS (-90 to 0) to 0-100% for audio meter
   const levelPercent = Math.min(
     100,
@@ -86,6 +123,15 @@ export const HudView: React.FC = () => {
 
   const getVoiceStateLabel = () => {
     if (isThinking) return 'AI SYNTHESIZING ON RYZEN 3 3300U...';
+    if (ttsState === 'synthesizing') {
+      return `PREPARING OFFLINE VOICE (${ttsStatus?.active_voice_name || 'ONECORE'})...`;
+    }
+    if (ttsState === 'speaking') {
+      return `SPEAKING OFFLINE (${ttsStatus?.active_voice_name || 'ONECORE'})...`;
+    }
+    if (ttsState === 'paused') {
+      return `PLAYBACK PAUSED (${ttsStatus?.active_voice_name || 'ONECORE'})`;
+    }
     if (isLoadingModel) return 'LOADING OFFLINE WHISPER MODEL INTO RAM...';
     if (isTranscribing) return 'TRANSCRIBING SPEECH LOCALLY (WHISPER.CPP)...';
     if (isSpeechDetected) return 'SPEECH DETECTED // BUFFERING (16kHz MONO)...';
@@ -122,6 +168,25 @@ export const HudView: React.FC = () => {
                   STT: {isSttReady ? sttStatus?.active_model_id?.toUpperCase() || 'READY' : 'UNLOADED'}
                 </span>
                 <span>•</span>
+                <span
+                  className={
+                    !isTtsOutputAvailable || ttsState === 'error'
+                      ? 'text-red-400'
+                      : isTtsSpeaking
+                      ? 'text-indigo-300 font-bold'
+                      : isTtsPaused
+                      ? 'text-amber-300'
+                      : 'text-cyan-300'
+                  }
+                >
+                  TTS:{' '}
+                  {!isTtsOutputAvailable
+                    ? 'NO OUTPUT'
+                    : !ttsStatus?.enabled
+                    ? 'DISABLED'
+                    : ttsState.toUpperCase()}
+                </span>
+                <span>•</span>
                 <span className="flex items-center space-x-1 text-emerald-400">
                   <ShieldCheck className="w-3 h-3 inline" />
                   <span>LOCAL AUDIO ISOLATION</span>
@@ -152,6 +217,8 @@ export const HudView: React.FC = () => {
               className={`absolute inset-0 rounded-full border border-cyan-500/30 transition-all duration-300 ${
                 isThinking
                   ? 'animate-spin border-cyan-400'
+                  : isTtsSpeaking
+                  ? 'scale-120 border-indigo-400/90 animate-pulse'
                   : isSpeechDetected
                   ? 'scale-125 border-emerald-400/80 animate-pulse'
                   : isVoiceActive
@@ -168,6 +235,8 @@ export const HudView: React.FC = () => {
               className={`w-16 h-16 rounded-full bg-gradient-to-tr flex items-center justify-center shadow-lg transition-all duration-300 ${
                 isSpeechDetected
                   ? 'from-emerald-400 to-teal-500 scale-125 shadow-emerald-500/60 animate-pulse'
+                  : isTtsSpeaking
+                  ? 'from-indigo-400 to-cyan-400 scale-110 shadow-indigo-500/60 animate-pulse'
                   : isVoiceActive
                   ? 'from-cyan-400 to-blue-500 scale-110 shadow-cyan-500/50'
                   : isThinking
@@ -222,6 +291,74 @@ export const HudView: React.FC = () => {
               </div>
             )}
 
+            {ttsError && (
+              <div className="mt-2 px-3 py-1.5 rounded-lg bg-red-950/60 border border-red-500/40 text-red-300 text-[11px] font-mono flex items-center space-x-2 max-w-xl">
+                <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{ttsError}</span>
+                <button
+                  type="button"
+                  onClick={() => clearTtsError()}
+                  className="text-red-200 hover:text-white"
+                  title="Dismiss TTS error"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {isTtsActive && (
+              <div className="mt-2 w-full max-w-xl px-3 py-2 rounded-xl bg-indigo-950/50 border border-indigo-400/40 text-indigo-100 text-[11px] font-mono flex items-center justify-between gap-2">
+                <div className="flex items-center space-x-2 min-w-0 flex-1">
+                  <Volume2 className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                  <span className="truncate">
+                    {ttsStatus?.active_voice_name || 'OneCore Voice'} •{' '}
+                    {Math.round(ttsSpeakingProgress)}%
+                    {(ttsStatus?.queued_count ?? 0) > 0 && ` (+${ttsStatus?.queued_count} queued)`}
+                  </span>
+                </div>
+                <div className="flex items-center space-x-1.5 shrink-0">
+                  {isTtsPaused ? (
+                    <button
+                      type="button"
+                      onClick={() => resumeSpeech()}
+                      className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/30 flex items-center space-x-1"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>RESUME</span>
+                    </button>
+                  ) : (
+                    ttsState === 'speaking' && (
+                      <button
+                        type="button"
+                        onClick={() => pauseSpeech()}
+                        className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 hover:bg-amber-500/30 flex items-center space-x-1"
+                      >
+                        <Pause className="w-3 h-3" />
+                        <span>PAUSE</span>
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => stopSpeech()}
+                    className="px-2 py-0.5 rounded bg-red-500/20 border border-red-400/40 text-red-200 hover:bg-red-500/30 flex items-center space-x-1"
+                  >
+                    <Square className="w-3 h-3" />
+                    <span>STOP</span>
+                  </button>
+                  {(ttsStatus?.queued_count ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => clearTtsQueue()}
+                      className="px-2 py-0.5 rounded bg-white/10 border border-white/20 text-slate-300 hover:text-white text-[10px]"
+                    >
+                      CLEAR Q
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Offline STT Active Status / Error / Transcript Box */}
             {sttError && (
               <div className="mt-2 px-3 py-1.5 rounded-lg bg-red-950/60 border border-red-500/40 text-red-300 text-[11px] font-mono flex items-center space-x-2 max-w-xl">
@@ -252,18 +389,31 @@ export const HudView: React.FC = () => {
                   </span>
                   <div className="flex items-center space-x-2">
                     {!lastTranscript.is_blank_or_noise && lastTranscript.text && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setInput((prev) =>
-                            prev ? `${prev} ${lastTranscript.text}` : lastTranscript.text
-                          )
-                        }
-                        className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/30 flex items-center space-x-1"
-                      >
-                        <Check className="w-3 h-3" />
-                        <span>USE TEXT</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            speakText(lastTranscript.text, { interrupt: false }).catch(() => {})
+                          }
+                          className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 hover:bg-indigo-500/30 flex items-center space-x-1"
+                          title="Speak transcript offline"
+                        >
+                          <Volume2 className="w-3 h-3" />
+                          <span>SPEAK</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInput((prev) =>
+                              prev ? `${prev} ${lastTranscript.text}` : lastTranscript.text
+                            )
+                          }
+                          className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/30 flex items-center space-x-1"
+                        >
+                          <Check className="w-3 h-3" />
+                          <span>USE TEXT</span>
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -296,13 +446,24 @@ export const HudView: React.FC = () => {
                   : 'bg-black/60 border-white/10 text-slate-200 mr-12'
               }`}
             >
-              <div className="text-[10px] text-cyan-400 font-bold mb-1 uppercase flex items-center justify-between">
+              <div className="text-[10px] text-cyan-400 font-bold mb-1 uppercase flex items-center justify-between gap-2">
                 <span>{msg.role === 'user' ? 'OPERATOR' : 'NEXORA CORE'}</span>
-                {msg.routing && (
-                  <span className="text-[9px] text-slate-400 font-normal">
-                    {msg.routing.provider} // {msg.routing.model}
-                  </span>
-                )}
+                <div className="flex items-center space-x-2">
+                  {msg.routing && (
+                    <span className="text-[9px] text-slate-400 font-normal">
+                      {msg.routing.provider} // {msg.routing.model}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => speakText(msg.content, { interrupt: true }).catch(() => {})}
+                    className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-indigo-500/20 text-indigo-300 border border-white/10 flex items-center space-x-1 text-[9px] normal-case"
+                    title="Speak message offline"
+                  >
+                    <Volume2 className="w-2.5 h-2.5" />
+                    <span>Speak</span>
+                  </button>
+                </div>
               </div>
               <p className="leading-relaxed">{msg.content}</p>
             </div>

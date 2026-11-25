@@ -1,0 +1,169 @@
+{
+  "timestamp_utc": "2026-11-25T07:10:47Z",
+  "phase": "3.4",
+  "description": "Offline Text-to-Speech (Windows OneCore + CPAL Audio Output)",
+  "automated_checks": {
+    "cargo_fmt": {
+      "passed": true,
+      "duration_s": 3.91
+    },
+    "cargo_clippy": {
+      "passed": true,
+      "duration_s": 111.43
+    },
+    "cargo_test_workspace": {
+      "passed": true,
+      "duration_s": 330.9,
+      "total_passed_tests": 80,
+      "total_ignored_tests": 0,
+      "test_suites_count": 23
+    },
+    "npm_typecheck": {
+      "passed": true,
+      "duration_s": 32.0
+    },
+    "vitest_desktop": {
+      "passed": true,
+      "duration_s": 30.77
+    },
+    "npm_build": {
+      "passed": true,
+      "duration_s": 43.01
+    }
+  },
+  "hardware_synthesis_and_playback": {
+    "voices_enumerated": [
+      {
+        "name": "Microsoft Heera",
+        "language": "en-IN",
+        "gender": "Female",
+        "engine": "Windows OneCore",
+        "is_english": true,
+        "is_tamil": false,
+        "id": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_enIN_HeeraM"
+      },
+      {
+        "name": "Microsoft Ravi",
+        "language": "en-IN",
+        "gender": "Male",
+        "engine": "Windows OneCore",
+        "is_english": true,
+        "is_tamil": false,
+        "id": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_enIN_RaviM"
+      },
+      {
+        "name": "Microsoft David",
+        "language": "en-US",
+        "gender": "Male",
+        "engine": "Windows OneCore",
+        "is_english": true,
+        "is_tamil": false,
+        "id": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_enUS_DavidM"
+      },
+      {
+        "name": "Microsoft Mark",
+        "language": "en-US",
+        "gender": "Male",
+        "engine": "Windows OneCore",
+        "is_english": true,
+        "is_tamil": false,
+        "id": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_enUS_MarkM"
+      },
+      {
+        "name": "Microsoft Zira",
+        "language": "en-US",
+        "gender": "Female",
+        "engine": "Windows OneCore",
+        "is_english": true,
+        "is_tamil": false,
+        "id": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_enUS_ZiraM"
+      },
+      {
+        "name": "Microsoft Valluvar",
+        "language": "ta-IN",
+        "gender": "Male",
+        "engine": "Windows OneCore",
+        "is_english": false,
+        "is_tamil": true,
+        "id": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_taIN_ValluvarM"
+      }
+    ],
+    "synthesis_benchmarks": [
+      {
+        "case": "English (en-US David)",
+        "voice": "Microsoft David",
+        "synth_ms": 586,
+        "audio_ms": 5708,
+        "sample_rate": 22050,
+        "channels": 1,
+        "samples": 125870,
+        "peak_i16": 31545,
+        "rms_dbfs": -19.9
+      },
+      {
+        "case": "Indian English (en-IN)",
+        "voice": "Microsoft Heera",
+        "synth_ms": 551,
+        "audio_ms": 6386,
+        "sample_rate": 22050,
+        "channels": 1,
+        "samples": 140815,
+        "peak_i16": 20356,
+        "rms_dbfs": -18.1
+      },
+      {
+        "case": "Pure Tamil (ta-IN Valluvar)",
+        "voice": "Microsoft Valluvar",
+        "synth_ms": 370,
+        "audio_ms": 7298,
+        "sample_rate": 22050,
+        "channels": 1,
+        "samples": 160929,
+        "peak_i16": 19769,
+        "rms_dbfs": -22.7
+      },
+      {
+        "case": "Mixed Tanglish via Valluvar",
+        "voice": "Microsoft Valluvar",
+        "synth_ms": 330,
+        "audio_ms": 5218,
+        "sample_rate": 22050,
+        "channels": 1,
+        "samples": 115077,
+        "peak_i16": 16622,
+        "rms_dbfs": -23.7
+      },
+      {
+        "case": "Tamil Unicode sent to English David (cross-script probe)",
+        "voice": "Microsoft David",
+        "synth_ms": 390,
+        "audio_ms": 0,
+        "sample_rate": 22050,
+        "channels": 1,
+        "samples": 0,
+        "peak_i16": 0,
+        "rms_dbfs": -100.0
+      }
+    ],
+    "output_device": "Some(\"Speakers (3- USB PnP Sound Device)\")",
+    "output_available": true,
+    "utt1_playback": {
+      "synth_ms": 1949,
+      "duration_ms": 2945
+    },
+    "mid_utterance_stop_ms": 299,
+    "passed": true,
+    "duration_s": 21.4
+  },
+  "privacy_and_security": {
+    "zero_persistent_audio_files_in_src": true,
+    "leaked_audio_files": [],
+    "zero_cloud_tts_endpoints": true,
+    "cloud_hits": [],
+    "permission_guard_present": true,
+    "audit_metadata_only_no_plaintext": true,
+    "no_automatic_ai_reply_tts": true,
+    "passed": true
+  },
+  "overall_result": "PASS"
+}

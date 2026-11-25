@@ -238,6 +238,51 @@ impl ResourceManager {
         self.validate_stt_headroom(estimated_stt_ram_mb, available_ram_mb)
     }
 
+    /// Validates lightweight offline TTS synthesis and PCM buffering headroom against
+    /// the configured memory ceiling and Windows OS stability buffer.
+    pub fn validate_tts_headroom(
+        &self,
+        estimated_tts_ram_mb: usize,
+        available_ram_mb: usize,
+    ) -> AiResult<()> {
+        if estimated_tts_ram_mb > 256 {
+            return Err(AiError::ResourceConstraint(format!(
+                "TTS memory request of {} MB exceeds the 256 MB buffer safety limit.",
+                estimated_tts_ram_mb
+            )));
+        }
+
+        let ceiling = self.memory_ceiling_mb.load(Ordering::SeqCst);
+        let allocated_ram = self.get_total_allocated_ram_mb();
+        let combined_ram = allocated_ram + estimated_tts_ram_mb;
+
+        if combined_ram > ceiling {
+            return Err(AiError::ResourceConstraint(format!(
+                "Offline TTS requires ~{} MB RAM (combined {} MB with active AI allocations {} MB), \
+                exceeding configured pool ceiling of {} MB.",
+                estimated_tts_ram_mb, combined_ram, allocated_ram, ceiling
+            )));
+        }
+
+        // Preserve at least 512 MB free physical RAM so Windows audio mixing and DWM stay responsive.
+        let safety_buffer_mb = 512;
+        if available_ram_mb < estimated_tts_ram_mb + safety_buffer_mb {
+            return Err(AiError::ResourceConstraint(format!(
+                "Insufficient system RAM for offline TTS: requires {} MB plus {} MB OS safety buffer, \
+                but only {} MB available.",
+                estimated_tts_ram_mb, safety_buffer_mb, available_ram_mb
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// Live OS admission check for offline TTS synthesis/playback.
+    pub fn validate_tts_admission(&self, estimated_tts_ram_mb: usize) -> AiResult<()> {
+        let available_ram_mb = Self::probe_available_ram_mb();
+        self.validate_tts_headroom(estimated_tts_ram_mb, available_ram_mb)
+    }
+
     pub async fn create_cancellation_handle(&self, request_id: &str) -> watch::Receiver<bool> {
         let (tx, rx) = watch::channel(false);
         let mut reg = self.cancellation_registry.write().await;
@@ -266,5 +311,37 @@ impl ResourceManager {
 impl Default for ResourceManager {
     fn default() -> Self {
         Self::new(2048, 3)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_tts_headroom_enforces_limits() {
+        let rm = ResourceManager::new(1024, 3);
+        // Nominal case
+        assert!(rm.validate_tts_headroom(32, 2000).is_ok());
+
+        // Reject unbounded PCM synthesis requests > 256 MB
+        assert!(matches!(
+            rm.validate_tts_headroom(300, 4096),
+            Err(AiError::ResourceConstraint(_))
+        ));
+
+        // Enforce 512 MB physical RAM OS safety buffer
+        assert!(matches!(
+            rm.validate_tts_headroom(32, 400),
+            Err(AiError::ResourceConstraint(_))
+        ));
+
+        // Enforce combined pool ceiling alongside active LLM + STT
+        rm.record_model_loaded(800);
+        rm.record_stt_loaded(200);
+        assert!(matches!(
+            rm.validate_tts_headroom(32, 4096),
+            Err(AiError::ResourceConstraint(_))
+        ));
     }
 }

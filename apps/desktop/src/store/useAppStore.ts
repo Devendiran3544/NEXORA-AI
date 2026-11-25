@@ -17,6 +17,11 @@ import {
   SttTelemetryEvent,
   SttTranscriptionResult,
   SystemHealth,
+  TtsConfig,
+  TtsLanguage,
+  TtsStatus,
+  TtsTelemetryEvent,
+  TtsVoiceInfo,
   UiMode,
   VoiceStatus,
   VoiceTelemetryEvent,
@@ -108,6 +113,34 @@ interface AppStoreState {
   handleSttDownloadProgress: (progress: SttDownloadProgress) => void;
   clearTranscript: () => void;
   initSttListeners: () => Promise<(() => void) | undefined>;
+
+  // Offline Text-to-Speech (TTS) Subsystem (Phase 3.4)
+  ttsStatus: TtsStatus | null;
+  ttsVoices: TtsVoiceInfo[];
+  ttsConfig: TtsConfig;
+  ttsSpeakingProgress: number;
+  ttsError: string | null;
+  loadTtsVoices: () => Promise<void>;
+  refreshTtsStatus: () => Promise<void>;
+  speakText: (
+    text: string,
+    opts?: { voiceId?: string | null; language?: TtsLanguage; interrupt?: boolean }
+  ) => Promise<void>;
+  stopSpeech: () => Promise<void>;
+  pauseSpeech: () => Promise<void>;
+  resumeSpeech: () => Promise<void>;
+  clearTtsQueue: () => Promise<void>;
+  updateTtsConfig: (opts: {
+    enabled?: boolean;
+    voiceId?: string | null;
+    clearVoiceOverride?: boolean;
+    language?: TtsLanguage;
+    rate?: number;
+    volume?: number;
+  }) => Promise<void>;
+  clearTtsError: () => void;
+  handleTtsTelemetry: (event: TtsTelemetryEvent) => void;
+  initTtsListener: () => Promise<(() => void) | undefined>;
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -517,6 +550,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   lastTranscript: null,
   sttError: null,
 
+  ttsStatus: null,
+  ttsVoices: [],
+  ttsConfig: {
+    enabled: true,
+    voice_id: null,
+    language: 'auto',
+    rate: 0,
+    volume: 90,
+  },
+  ttsSpeakingProgress: 0,
+  ttsError: null,
+
   loadSttModels: async () => {
     try {
       const sttModels = await IpcClient.listSttModels();
@@ -725,6 +770,170 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         };
       } catch (err) {
         console.warn('Tauri STT listeners not available:', err);
+      }
+    }
+    return undefined;
+  },
+
+  loadTtsVoices: async () => {
+    try {
+      const ttsVoices = await IpcClient.listTtsVoices();
+      set({ ttsVoices });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ ttsError: msg });
+    }
+  },
+
+  refreshTtsStatus: async () => {
+    try {
+      const ttsStatus = await IpcClient.getTtsStatus();
+      set({
+        ttsStatus,
+        ttsConfig: ttsStatus.config,
+        ttsSpeakingProgress: ttsStatus.progress_pct,
+        ttsError: ttsStatus.last_error || null,
+      });
+    } catch (err) {
+      console.error('Failed to fetch TTS status:', err);
+    }
+  },
+
+  speakText: async (text, opts) => {
+    set({ ttsError: null });
+    try {
+      await IpcClient.speakTts({
+        text,
+        voiceId: opts?.voiceId,
+        language: opts?.language,
+        interrupt: opts?.interrupt,
+      });
+      await get().refreshTtsStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ ttsError: msg });
+      throw err;
+    }
+  },
+
+  stopSpeech: async () => {
+    try {
+      const ttsStatus = await IpcClient.stopTts();
+      set({ ttsStatus, ttsSpeakingProgress: 0, ttsError: null });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ ttsError: msg });
+    }
+  },
+
+  pauseSpeech: async () => {
+    try {
+      const ttsStatus = await IpcClient.pauseTts();
+      set({ ttsStatus });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ ttsError: msg });
+    }
+  },
+
+  resumeSpeech: async () => {
+    try {
+      const ttsStatus = await IpcClient.resumeTts();
+      set({ ttsStatus });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ ttsError: msg });
+    }
+  },
+
+  clearTtsQueue: async () => {
+    try {
+      await IpcClient.clearTtsQueue();
+      await get().refreshTtsStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ ttsError: msg });
+    }
+  },
+
+  updateTtsConfig: async (opts) => {
+    set({ ttsError: null });
+    try {
+      const ttsConfig = await IpcClient.updateTtsConfig(opts);
+      set((state) => ({
+        ttsConfig,
+        ttsStatus: state.ttsStatus
+          ? { ...state.ttsStatus, config: ttsConfig, enabled: ttsConfig.enabled }
+          : null,
+      }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ ttsError: msg });
+      throw err;
+    }
+  },
+
+  clearTtsError: () => set({ ttsError: null }),
+
+  handleTtsTelemetry: (event: TtsTelemetryEvent) => {
+    switch (event.type) {
+      case 'state_changed':
+        set({
+          ttsStatus: event.status,
+          ttsConfig: event.status.config,
+          ttsSpeakingProgress: event.status.progress_pct,
+          ttsError: event.status.last_error || null,
+        });
+        break;
+      case 'voice_list_updated':
+        set({ ttsVoices: event.voices });
+        break;
+      case 'playback_progress':
+        set((state) => ({
+          ttsSpeakingProgress: event.progress_pct,
+          ttsStatus: state.ttsStatus
+            ? {
+                ...state.ttsStatus,
+                state: event.state,
+                progress_pct: event.progress_pct,
+              }
+            : null,
+        }));
+        break;
+      case 'playback_completed':
+        set((state) => ({
+          ttsSpeakingProgress: 0,
+          ttsStatus: state.ttsStatus
+            ? {
+                ...state.ttsStatus,
+                state: 'idle',
+                progress_pct: 0,
+                last_synthesis_ms: event.synthesis_ms,
+                last_audio_duration_ms: event.duration_ms,
+              }
+            : null,
+        }));
+        break;
+      case 'error':
+        set({
+          ttsError: event.message,
+          ttsStatus: event.status,
+          ttsSpeakingProgress: 0,
+        });
+        break;
+    }
+  },
+
+  initTtsListener: async () => {
+    if (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)) {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const unlisten = await listen<TtsTelemetryEvent>('tts-telemetry', (event) => {
+          get().handleTtsTelemetry(event.payload);
+        });
+        return unlisten;
+      } catch (err) {
+        console.warn('Tauri TTS listener not available:', err);
       }
     }
     return undefined;

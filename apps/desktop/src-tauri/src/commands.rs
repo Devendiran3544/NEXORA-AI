@@ -8,7 +8,9 @@ use nexora_security::{AuditLogger, Capability, CredentialVault, InputValidator, 
 use nexora_storage::{ConversationSummary, NewMessage, StorageEngine};
 use nexora_voice::{
     AudioDeviceInfo, AudioUtterance, SttConfig, SttDownloadProgress, SttLanguage, SttManager,
-    SttModelMetadata, SttStatus, SttTranscriptionResult, VoiceConfig, VoiceManager, VoiceStatus,
+    SttModelMetadata, SttStatus, SttTranscriptionResult, TtsConfig, TtsLanguage, TtsManager,
+    TtsSpeakAccepted, TtsSpeakRequest, TtsStatus, TtsVoiceInfo, VoiceConfig, VoiceManager,
+    VoiceStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -39,6 +41,7 @@ pub struct AppState {
     pub sidecar: Arc<SidecarProcessManager>,
     pub voice_manager: Arc<VoiceManager>,
     pub stt_manager: Arc<SttManager>,
+    pub tts_manager: Arc<TtsManager>,
 }
 
 // ============================================================================
@@ -1400,4 +1403,285 @@ pub async fn stt_cancel_transcription(
         data: Some(cancelled),
         error: None,
     })
+}
+
+// ============================================================================
+// Offline Text-to-Speech (TTS) Commands (Phase 3.4)
+// ============================================================================
+
+fn check_tts_permissions<T>(state: &State<'_, AppState>) -> Result<(), IpcResponse<T>> {
+    if let Err(err) = state
+        .permissions
+        .check("nexora.desktop", Capability::VoiceAudioIo)
+    {
+        return Err(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "PERMISSION_DENIED".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_list_voices(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<TtsVoiceInfo>>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    match state.tts_manager.list_voices().await {
+        Ok(voices) => Ok(IpcResponse {
+            success: true,
+            data: Some(voices),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "TTS_VOICE_LIST_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn tts_get_status(state: State<'_, AppState>) -> Result<IpcResponse<TtsStatus>, String> {
+    let status = state.tts_manager.get_status().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(status),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn tts_speak(
+    state: State<'_, AppState>,
+    text: String,
+    voice_id: Option<String>,
+    language: Option<String>,
+    interrupt: Option<bool>,
+) -> Result<IpcResponse<TtsSpeakAccepted>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    let char_count = text.trim().chars().count();
+    let req = TtsSpeakRequest {
+        text,
+        voice_id,
+        language: language.as_deref().map(TtsLanguage::from_str_lossy),
+        interrupt: interrupt.unwrap_or(false),
+    };
+
+    match state.tts_manager.speak(req).await {
+        Ok(accepted) => {
+            // Privacy guarantee: record only non-sensitive metadata (char count, resolved voice, language)
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "TTS_SPEAK",
+                &accepted.resolved_voice_id,
+                "SUCCESS",
+                &format!(
+                    "{{\"chars\":{},\"language\":\"{}\",\"queue_pos\":{},\"is_local\":true}}",
+                    char_count, accepted.resolved_language, accepted.queue_position
+                ),
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(accepted),
+                error: None,
+            })
+        }
+        Err(err) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "TTS_SPEAK",
+                "tts_local",
+                "FAILURE",
+                &format!("{{\"error\":\"{}\"}}", err),
+            );
+            Ok(IpcResponse {
+                success: false,
+                data: None,
+                error: Some(IpcError {
+                    code: "TTS_SPEAK_ERROR".to_string(),
+                    message: err.to_string(),
+                    details: None,
+                }),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn tts_stop(state: State<'_, AppState>) -> Result<IpcResponse<TtsStatus>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    if let Err(err) = state.tts_manager.stop().await {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "TTS_STOP_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
+    let status = state.tts_manager.get_status().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(status),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn tts_pause(state: State<'_, AppState>) -> Result<IpcResponse<TtsStatus>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    if let Err(err) = state.tts_manager.pause().await {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "TTS_PAUSE_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
+    let status = state.tts_manager.get_status().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(status),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn tts_resume(state: State<'_, AppState>) -> Result<IpcResponse<TtsStatus>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    if let Err(err) = state.tts_manager.resume().await {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "TTS_RESUME_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+
+    let status = state.tts_manager.get_status().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(status),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn tts_clear_queue(state: State<'_, AppState>) -> Result<IpcResponse<usize>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    let cleared = state.tts_manager.clear_queue().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(cleared),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn tts_update_config(
+    state: State<'_, AppState>,
+    enabled: Option<bool>,
+    voice_id: Option<String>,
+    clear_voice_override: Option<bool>,
+    language: Option<String>,
+    rate: Option<i32>,
+    volume: Option<u16>,
+) -> Result<IpcResponse<TtsConfig>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    let mut cfg = state.tts_manager.get_status().await.config;
+    if let Some(en) = enabled {
+        cfg.enabled = en;
+    }
+    if clear_voice_override.unwrap_or(false) {
+        cfg.voice_id = None;
+    } else if let Some(vid) = voice_id {
+        let trimmed = vid.trim();
+        cfg.voice_id = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(lang) = language {
+        cfg.language = TtsLanguage::from_str_lossy(&lang);
+    }
+    if let Some(r) = rate {
+        cfg.rate = r;
+    }
+    if let Some(v) = volume {
+        cfg.volume = v;
+    }
+
+    match state.tts_manager.update_config(cfg).await {
+        Ok(saved) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "TTS_CONFIG_UPDATE",
+                "tts_local",
+                "SUCCESS",
+                &format!(
+                    "{{\"enabled\":{},\"language\":\"{}\",\"rate\":{},\"volume\":{}}}",
+                    saved.enabled,
+                    saved.language.as_code(),
+                    saved.rate,
+                    saved.volume
+                ),
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(saved),
+                error: None,
+            })
+        }
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "TTS_CONFIG_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
 }

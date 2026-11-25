@@ -18,6 +18,9 @@ import {
   MessageSquare,
   Edit2,
   Check,
+  Volume2,
+  Pause,
+  Play,
 } from 'lucide-react';
 
 export const ChatView: React.FC = () => {
@@ -35,6 +38,14 @@ export const ChatView: React.FC = () => {
     renameConversation,
     exportConversation,
     routingMode,
+    ttsStatus,
+    ttsError,
+    speakText,
+    stopSpeech,
+    pauseSpeech,
+    resumeSpeech,
+    refreshTtsStatus,
+    initTtsListener,
   } = useAppStore();
 
   const [input, setInput] = useState('');
@@ -45,7 +56,14 @@ export const ChatView: React.FC = () => {
 
   useEffect(() => {
     loadConversations();
-  }, [loadConversations]);
+    refreshTtsStatus();
+    const cleanupTts = initTtsListener();
+    return () => {
+      cleanupTts.then((unlisten) => {
+        if (unlisten) unlisten();
+      });
+    };
+  }, [loadConversations, refreshTtsStatus, initTtsListener]);
 
   const activeConv = conversations.find((c) => c.conversation_id === activeConversationId);
 
@@ -191,6 +209,46 @@ export const ChatView: React.FC = () => {
           </div>
 
           <div className="flex items-center space-x-3">
+            {(ttsStatus?.state === 'speaking' ||
+              ttsStatus?.state === 'synthesizing' ||
+              ttsStatus?.state === 'paused') && (
+              <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-200 text-[11px]">
+                <Volume2 className="w-3 h-3 text-indigo-300" />
+                <span className="max-w-28 truncate">
+                  {ttsStatus.active_voice_name || 'Speaking'}
+                </span>
+                {ttsStatus.state === 'paused' ? (
+                  <button
+                    type="button"
+                    onClick={() => resumeSpeech()}
+                    className="p-0.5 text-emerald-300 hover:text-emerald-200"
+                    title="Resume Speech"
+                  >
+                    <Play className="w-3 h-3" />
+                  </button>
+                ) : (
+                  ttsStatus.state === 'speaking' && (
+                    <button
+                      type="button"
+                      onClick={() => pauseSpeech()}
+                      className="p-0.5 text-amber-300 hover:text-amber-200"
+                      title="Pause Speech"
+                    >
+                      <Pause className="w-3 h-3" />
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  onClick={() => stopSpeech()}
+                  className="p-0.5 text-red-300 hover:text-red-200"
+                  title="Stop Speech"
+                >
+                  <Square className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
             {/* Routing Mode Badge */}
             <div
               className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border ${
@@ -246,6 +304,12 @@ export const ChatView: React.FC = () => {
           </div>
         )}
 
+        {ttsError && (
+          <div className="bg-red-500/15 border-b border-red-500/30 text-red-300 text-xs px-4 py-1.5 text-center">
+            Offline TTS: {ttsError}
+          </div>
+        )}
+
         {/* Messages Scroll Area */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
           {messages.map((msg) => {
@@ -276,10 +340,10 @@ export const ChatView: React.FC = () => {
                 >
                   <p className="whitespace-pre-wrap">{msg.content}</p>
 
-                  {/* Metadata and Routing Telemetry */}
-                  {(!isUser && (msg.latencyMs !== undefined || routing)) && (
-                    <div className="mt-2.5 pt-2 border-t border-white/10 flex flex-wrap items-center gap-3 text-[10px] text-slate-400">
-                      {routing && (
+                  {/* Metadata, Routing Telemetry & Manual Offline Read-Aloud */}
+                  <div className="mt-2.5 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+                    <div className="flex flex-wrap items-center gap-3">
+                      {!isUser && routing && (
                         <span
                           className={`flex items-center space-x-1 font-medium ${
                             routing.isLocal ? 'text-emerald-400' : 'text-blue-400'
@@ -296,20 +360,34 @@ export const ChatView: React.FC = () => {
                         </span>
                       )}
 
-                      {msg.latencyMs !== undefined && (
+                      {!isUser && msg.latencyMs !== undefined && (
                         <span className="flex items-center space-x-1">
                           <Clock className="w-3 h-3 text-cyan-400" />
                           <span>{msg.latencyMs} ms</span>
                         </span>
                       )}
 
-                      {msg.tokensIn !== undefined && (
+                      {!isUser && msg.tokensIn !== undefined && (
                         <span>
                           {msg.tokensIn} in / {msg.tokensOut} out
                         </span>
                       )}
                     </div>
-                  )}
+
+                    <button
+                      type="button"
+                      onClick={() => speakText(msg.content, { interrupt: true }).catch(() => {})}
+                      className={`px-2 py-0.5 rounded-md flex items-center space-x-1 transition-colors ${
+                        isUser
+                          ? 'bg-blue-700/60 hover:bg-blue-700 text-blue-100'
+                          : 'bg-white/5 hover:bg-indigo-500/20 text-indigo-300 border border-white/10'
+                      }`}
+                      title="Read aloud offline via Windows OneCore"
+                    >
+                      <Volume2 className="w-3 h-3" />
+                      <span>Speak</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             );

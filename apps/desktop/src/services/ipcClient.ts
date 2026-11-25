@@ -17,6 +17,11 @@ import {
   SttStatus,
   SttTranscriptionResult,
   SystemHealth,
+  TtsConfig,
+  TtsLanguage,
+  TtsSpeakAccepted,
+  TtsStatus,
+  TtsVoiceInfo,
   VoiceConfig,
   VoiceStatus,
 } from '@nexora/shared-types';
@@ -253,6 +258,64 @@ export class IpcClient {
 
   public static async cancelSttTranscription(): Promise<boolean> {
     return this.invoke<boolean>('stt_cancel_transcription');
+  }
+
+  // --- Offline Text-to-Speech (TTS) Management (Phase 3.4) ---
+
+  public static async listTtsVoices(): Promise<TtsVoiceInfo[]> {
+    return this.invoke<TtsVoiceInfo[]>('tts_list_voices');
+  }
+
+  public static async getTtsStatus(): Promise<TtsStatus> {
+    return this.invoke<TtsStatus>('tts_get_status');
+  }
+
+  public static async speakTts(opts: {
+    text: string;
+    voiceId?: string | null;
+    language?: TtsLanguage;
+    interrupt?: boolean;
+  }): Promise<TtsSpeakAccepted> {
+    return this.invoke<TtsSpeakAccepted>('tts_speak', {
+      text: opts.text,
+      voiceId: opts.voiceId ?? null,
+      language: opts.language ?? null,
+      interrupt: opts.interrupt ?? false,
+    });
+  }
+
+  public static async stopTts(): Promise<TtsStatus> {
+    return this.invoke<TtsStatus>('tts_stop');
+  }
+
+  public static async pauseTts(): Promise<TtsStatus> {
+    return this.invoke<TtsStatus>('tts_pause');
+  }
+
+  public static async resumeTts(): Promise<TtsStatus> {
+    return this.invoke<TtsStatus>('tts_resume');
+  }
+
+  public static async clearTtsQueue(): Promise<number> {
+    return this.invoke<number>('tts_clear_queue');
+  }
+
+  public static async updateTtsConfig(opts: {
+    enabled?: boolean;
+    voiceId?: string | null;
+    clearVoiceOverride?: boolean;
+    language?: TtsLanguage;
+    rate?: number;
+    volume?: number;
+  }): Promise<TtsConfig> {
+    return this.invoke<TtsConfig>('tts_update_config', {
+      enabled: opts.enabled ?? null,
+      voiceId: opts.voiceId ?? null,
+      clearVoiceOverride: opts.clearVoiceOverride ?? null,
+      language: opts.language ?? null,
+      rate: opts.rate ?? null,
+      volume: opts.volume ?? null,
+    });
   }
 
   // --- Dev Fallback Simulation ---
@@ -659,6 +722,174 @@ export class IpcClient {
 
       case 'stt_cancel_transcription':
         return true as unknown as T;
+
+      case 'tts_list_voices':
+        return [
+          {
+            id: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_enUS_DavidM',
+            name: 'Microsoft David',
+            language: 'en-US',
+            gender: 'Male',
+            vendor: 'Microsoft',
+            engine: 'Windows OneCore',
+            is_english: true,
+            is_tamil: false,
+          },
+          {
+            id: 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_taIN_ValluvarM',
+            name: 'Microsoft Valluvar',
+            language: 'ta-IN',
+            gender: 'Male',
+            vendor: 'Microsoft',
+            engine: 'Windows OneCore',
+            is_english: false,
+            is_tamil: true,
+          },
+        ] as unknown as T;
+
+      case 'tts_get_status':
+        return {
+          state: 'idle',
+          enabled: true,
+          active_utterance_id: null,
+          active_voice_id: null,
+          active_voice_name: null,
+          active_language: null,
+          queued_count: 0,
+          max_queue_capacity: 8,
+          progress_pct: 0,
+          playback_device_name: 'Default Speaker (Simulated Fallback)',
+          output_available: true,
+          english_voice_available: true,
+          tamil_voice_available: true,
+          installed_voice_count: 2,
+          config: {
+            enabled: true,
+            voice_id: null,
+            language: 'auto',
+            rate: 0,
+            volume: 90,
+          },
+          last_error: null,
+          last_synthesis_ms: null,
+          last_audio_duration_ms: null,
+        } as unknown as T;
+
+      case 'tts_speak': {
+        const raw = ((args?.text as string) || '').trim();
+        if (!raw) {
+          throw new Error('[TTS_SPEAK_ERROR] Cannot synthesize empty text.');
+        }
+        const hasTamil = /[\u0B80-\u0BFF]/.test(raw);
+        return {
+          utterance_id: 'tts-sim-' + Date.now(),
+          queue_position: 1,
+          resolved_voice_id: hasTamil
+            ? 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_taIN_ValluvarM'
+            : 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_enUS_DavidM',
+          resolved_voice_name: hasTamil ? 'Microsoft Valluvar' : 'Microsoft David',
+          resolved_language: hasTamil ? 'ta-IN' : 'en-US',
+        } as unknown as T;
+      }
+
+      case 'tts_stop':
+        return {
+          state: 'idle',
+          enabled: true,
+          active_utterance_id: null,
+          active_voice_id: null,
+          active_voice_name: null,
+          active_language: null,
+          queued_count: 0,
+          max_queue_capacity: 8,
+          progress_pct: 0,
+          playback_device_name: 'Default Speaker (Simulated Fallback)',
+          output_available: true,
+          english_voice_available: true,
+          tamil_voice_available: true,
+          installed_voice_count: 2,
+          config: {
+            enabled: true,
+            voice_id: null,
+            language: 'auto',
+            rate: 0,
+            volume: 90,
+          },
+          last_error: null,
+          last_synthesis_ms: null,
+          last_audio_duration_ms: null,
+        } as unknown as T;
+
+      case 'tts_pause':
+        return {
+          state: 'paused',
+          enabled: true,
+          active_utterance_id: 'tts-sim-active',
+          active_voice_id: 'MSTTS_V110_enUS_DavidM',
+          active_voice_name: 'Microsoft David',
+          active_language: 'en-US',
+          queued_count: 0,
+          max_queue_capacity: 8,
+          progress_pct: 42,
+          playback_device_name: 'Default Speaker (Simulated Fallback)',
+          output_available: true,
+          english_voice_available: true,
+          tamil_voice_available: true,
+          installed_voice_count: 2,
+          config: {
+            enabled: true,
+            voice_id: null,
+            language: 'auto',
+            rate: 0,
+            volume: 90,
+          },
+          last_error: null,
+          last_synthesis_ms: 45,
+          last_audio_duration_ms: 2100,
+        } as unknown as T;
+
+      case 'tts_resume':
+        return {
+          state: 'speaking',
+          enabled: true,
+          active_utterance_id: 'tts-sim-active',
+          active_voice_id: 'MSTTS_V110_enUS_DavidM',
+          active_voice_name: 'Microsoft David',
+          active_language: 'en-US',
+          queued_count: 0,
+          max_queue_capacity: 8,
+          progress_pct: 45,
+          playback_device_name: 'Default Speaker (Simulated Fallback)',
+          output_available: true,
+          english_voice_available: true,
+          tamil_voice_available: true,
+          installed_voice_count: 2,
+          config: {
+            enabled: true,
+            voice_id: null,
+            language: 'auto',
+            rate: 0,
+            volume: 90,
+          },
+          last_error: null,
+          last_synthesis_ms: 45,
+          last_audio_duration_ms: 2100,
+        } as unknown as T;
+
+      case 'tts_clear_queue':
+        return 0 as unknown as T;
+
+      case 'tts_update_config': {
+        const rate = Math.max(-5, Math.min(5, Number(args?.rate ?? 0)));
+        const volume = Math.max(0, Math.min(100, Number(args?.volume ?? 90)));
+        return {
+          enabled: args?.enabled !== null && args?.enabled !== undefined ? Boolean(args.enabled) : true,
+          voice_id: args?.clearVoiceOverride ? null : ((args?.voiceId as string | null) ?? null),
+          language: ((args?.language as TtsLanguage) || 'auto'),
+          rate,
+          volume,
+        } as unknown as T;
+      }
 
       default:
         return {} as T;

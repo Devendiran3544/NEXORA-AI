@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { IpcClient } from '../services/ipcClient';
-import { RoutingMode, SttLanguage, SttModelMetadata } from '@nexora/shared-types';
+import { RoutingMode, SttLanguage, SttModelMetadata, TtsLanguage } from '@nexora/shared-types';
 import {
   KeyRound,
   Cpu,
@@ -24,6 +24,9 @@ import {
   Globe,
   ShieldCheck,
   Loader2,
+  Volume2,
+  VolumeX,
+  Pause,
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
@@ -56,6 +59,19 @@ export const SettingsView: React.FC = () => {
     removeSttModel,
     updateSttLanguage,
     initSttListeners,
+    ttsStatus,
+    ttsVoices,
+    ttsConfig,
+    ttsError,
+    loadTtsVoices,
+    refreshTtsStatus,
+    updateTtsConfig,
+    speakText,
+    stopSpeech,
+    pauseSpeech,
+    resumeSpeech,
+    clearTtsError,
+    initTtsListener,
   } = useAppStore();
 
   const [provider, setProvider] = useState<'openai' | 'anthropic' | 'gemini'>('openai');
@@ -71,13 +87,28 @@ export const SettingsView: React.FC = () => {
     loadVoiceDevices();
     loadSttModels();
     refreshSttStatus();
+    loadTtsVoices();
+    refreshTtsStatus();
     const cleanupStt = initSttListeners();
+    const cleanupTts = initTtsListener();
     return () => {
       cleanupStt.then((unlisten) => {
         if (unlisten) unlisten();
       });
+      cleanupTts.then((unlisten) => {
+        if (unlisten) unlisten();
+      });
     };
-  }, [loadRoutingMode, loadVoiceDevices, loadSttModels, refreshSttStatus, initSttListeners]);
+  }, [
+    loadRoutingMode,
+    loadVoiceDevices,
+    loadSttModels,
+    refreshSttStatus,
+    loadTtsVoices,
+    refreshTtsStatus,
+    initSttListeners,
+    initTtsListener,
+  ]);
 
   if (!config) {
     return <div className="p-6 text-sm text-slate-400">Loading settings...</div>;
@@ -635,6 +666,288 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Offline Text-to-Speech (Windows OneCore) (Phase 3.4) */}
+      <div className="acrylic-card rounded-2xl p-6 border border-white/10 space-y-5">
+        <div className="flex items-center justify-between border-b border-white/5 pb-3">
+          <div className="flex items-center space-x-3 text-slate-100 font-semibold text-sm">
+            <Volume2 className="w-4 h-4 text-indigo-400" />
+            <span>Offline Text-to-Speech (Windows OneCore)</span>
+          </div>
+          <div className="flex items-center space-x-2">
+            {ttsStatus?.last_synthesis_ms != null && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+                {ttsStatus.last_synthesis_ms}ms synth
+              </span>
+            )}
+            <span
+              className={`text-[10px] font-mono px-2.5 py-0.5 rounded-full border uppercase ${
+                !ttsStatus?.output_available
+                  ? 'bg-red-500/10 text-red-300 border-red-500/30'
+                  : ttsStatus?.state === 'speaking' || ttsStatus?.state === 'synthesizing'
+                  ? 'bg-indigo-500/15 text-indigo-200 border-indigo-500/40'
+                  : ttsStatus?.enabled
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                  : 'bg-white/5 text-slate-400 border-white/10'
+              }`}
+            >
+              {!ttsStatus?.output_available
+                ? 'NO SPEAKER'
+                : ttsStatus?.enabled
+                ? ttsStatus.state.toUpperCase()
+                : 'DISABLED'}
+            </span>
+          </div>
+        </div>
+
+        <p className="text-xs text-slate-300 leading-relaxed">
+          Strictly local speech synthesis using pre-installed Windows OneCore offline voices streamed through isolated CPAL WASAPI output. Zero cloud APIs, zero external neural downloads required, and manual user-triggered playback only.
+        </p>
+
+        {/* Availability Summary Badges */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono">
+          <div
+            className={`px-3 py-2 rounded-xl border ${
+              ttsStatus?.english_voice_available
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                : 'bg-red-500/10 border-red-500/20 text-red-300'
+            }`}
+          >
+            English Voices:{' '}
+            {ttsVoices.filter((v) => v.is_english).length > 0
+              ? `${ttsVoices.filter((v) => v.is_english).length} Installed`
+              : ttsStatus?.english_voice_available
+              ? 'Available'
+              : 'Unavailable'}
+          </div>
+          <div
+            className={`px-3 py-2 rounded-xl border ${
+              ttsStatus?.tamil_voice_available
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                : 'bg-amber-500/10 border-amber-500/20 text-amber-300'
+            }`}
+          >
+            Tamil Voice:{' '}
+            {ttsStatus?.tamil_voice_available
+              ? 'Microsoft Valluvar (ta-IN)'
+              : 'Not Installed'}
+          </div>
+          <div
+            className={`px-3 py-2 rounded-xl border truncate ${
+              ttsStatus?.output_available
+                ? 'bg-blue-500/10 border-blue-500/20 text-blue-300'
+                : 'bg-red-500/10 border-red-500/20 text-red-300'
+            }`}
+            title={ttsStatus?.playback_device_name || 'Default Audio Output'}
+          >
+            Output: {ttsStatus?.playback_device_name || 'Default Windows Speaker'}
+          </div>
+        </div>
+
+        {ttsError && (
+          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center justify-between space-x-2">
+            <div className="flex items-center space-x-2 min-w-0">
+              <VolumeX className="w-4 h-4 shrink-0" />
+              <span className="truncate">{ttsError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => clearTtsError()}
+              className="text-xs underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Enable Toggle */}
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-200">Enable Offline TTS Subsystem</p>
+            <p className="text-[11px] text-fluent-muted">
+              Allow manual Speak triggers from Chat, HUD, and transcribed utterances.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => updateTtsConfig({ enabled: !ttsConfig.enabled }).catch(() => {})}
+            className={`w-11 h-6 rounded-full transition-colors p-0.5 flex items-center ${
+              ttsConfig.enabled ? 'bg-indigo-600 justify-end' : 'bg-slate-700 justify-start'
+            }`}
+          >
+            <div className="w-4 h-4 rounded-full bg-white shadow-md" />
+          </button>
+        </div>
+
+        {/* Language & Voice Controls */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-300">Default Script Routing</label>
+            <select
+              aria-label="TTS Default Language"
+              value={ttsConfig.language}
+              onChange={(e) =>
+                updateTtsConfig({
+                  language: e.target.value as TtsLanguage,
+                  clearVoiceOverride: true,
+                }).catch(() => {})
+              }
+              className="w-full bg-fluent-surface/80 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 font-mono"
+            >
+              <option value="auto">Auto by Script (Tamil → Valluvar, English → Preferred)</option>
+              <option value="english">English Only (en-US / en-IN)</option>
+              <option value="tamil">Tamil Only (ta-IN Valluvar)</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-300">
+              Installed Offline Voice ({ttsVoices.length})
+            </label>
+            <select
+              aria-label="TTS Installed Voice"
+              value={ttsConfig.voice_id || ''}
+              onChange={(e) => {
+                const v = e.target.value;
+                updateTtsConfig(
+                  v ? { voiceId: v } : { clearVoiceOverride: true }
+                ).catch(() => {});
+              }}
+              className="w-full bg-fluent-surface/80 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 font-mono"
+            >
+              <option value="">Automatic Best Match for Language</option>
+              {ttsVoices.map((voice) => (
+                <option key={voice.id} value={voice.id}>
+                  [{voice.language}] {voice.name} ({voice.gender})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Rate & Volume Sliders */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-white/5">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-200">Speech Rate</span>
+              <span className="font-mono text-indigo-300 font-bold">
+                {ttsConfig.rate > 0 ? `+${ttsConfig.rate}` : ttsConfig.rate}
+              </span>
+            </div>
+            <input
+              aria-label="TTS Speech Rate"
+              type="range"
+              min="-5"
+              max="5"
+              step="1"
+              value={ttsConfig.rate}
+              onChange={(e) =>
+                updateTtsConfig({ rate: parseInt(e.target.value, 10) }).catch(() => {})
+              }
+              className="w-full accent-indigo-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+            />
+            <div className="flex justify-between text-[10px] text-slate-500 font-mono">
+              <span>-5 (Slower)</span>
+              <span>0 (Normal)</span>
+              <span>+5 (Faster)</span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-200">Output Volume</span>
+              <span className="font-mono text-indigo-300 font-bold">{ttsConfig.volume}%</span>
+            </div>
+            <input
+              aria-label="TTS Volume"
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              value={ttsConfig.volume}
+              onChange={(e) =>
+                updateTtsConfig({ volume: parseInt(e.target.value, 10) }).catch(() => {})
+              }
+              className="w-full accent-indigo-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+            />
+            <div className="flex justify-between text-[10px] text-slate-500 font-mono">
+              <span>0% (Mute)</span>
+              <span>50%</span>
+              <span>100%</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Manual Test & Playback Controls */}
+        <div className="pt-3 border-t border-white/5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!ttsConfig.enabled}
+              onClick={() =>
+                speakText(
+                  'NEXORA AI offline voice test operating normally on Windows OneCore.',
+                  { language: 'english', interrupt: true }
+                ).catch(() => {})
+              }
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white flex items-center space-x-1.5"
+            >
+              <Play className="w-3 h-3" />
+              <span>Test English</span>
+            </button>
+            <button
+              type="button"
+              disabled={!ttsConfig.enabled || !ttsStatus?.tamil_voice_available}
+              onClick={() =>
+                speakText('வணக்கம், நான் நெக்ஸோரா ஆஃப்லைன் குரல் உதவியாளர்.', {
+                  language: 'tamil',
+                  interrupt: true,
+                }).catch(() => {})
+              }
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-700 hover:bg-cyan-600 disabled:opacity-40 text-white flex items-center space-x-1.5"
+            >
+              <Play className="w-3 h-3" />
+              <span>Test Tamil</span>
+            </button>
+          </div>
+
+          <div className="flex items-center space-x-2">
+            {ttsStatus?.state === 'paused' ? (
+              <button
+                type="button"
+                onClick={() => resumeSpeech()}
+                className="px-2.5 py-1.5 rounded-lg text-xs bg-emerald-600 hover:bg-emerald-500 text-white flex items-center space-x-1"
+              >
+                <Play className="w-3 h-3" />
+                <span>Resume</span>
+              </button>
+            ) : (
+              ttsStatus?.state === 'speaking' && (
+                <button
+                  type="button"
+                  onClick={() => pauseSpeech()}
+                  className="px-2.5 py-1.5 rounded-lg text-xs bg-amber-600 hover:bg-amber-500 text-white flex items-center space-x-1"
+                >
+                  <Pause className="w-3 h-3" />
+                  <span>Pause</span>
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              onClick={() => stopSpeech()}
+              className="px-2.5 py-1.5 rounded-lg text-xs bg-red-600/80 hover:bg-red-500 text-white flex items-center space-x-1"
+            >
+              <Square className="w-3 h-3" />
+              <span>Stop Speech</span>
+            </button>
+          </div>
+        </div>
+
+        <p className="text-[11px] text-fluent-muted leading-relaxed">
+          Honest limitation: English voices (`David`, `Zira`, `Mark`, `Ravi`, `Heera`) silently skip Tamil Unicode script, so Auto mode automatically routes Tamil script to `Microsoft Valluvar (ta-IN)`. Mixed Tanglish uses `Valluvar`, whose Latin-word pronunciation has a noticeable Indian-Tamil accent compared to dedicated neural models.
+        </p>
+      </div>
 
       {/* Windows Credential Manager Security Vault */}
       <div className="acrylic-card rounded-2xl p-6 border border-white/10 space-y-5">

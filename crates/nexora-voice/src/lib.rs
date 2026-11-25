@@ -7,6 +7,8 @@ pub mod manager;
 pub mod state;
 pub mod stt;
 pub mod stt_model;
+pub mod tts;
+pub mod tts_playback;
 pub mod vad;
 
 pub use audio_wav::{
@@ -31,5 +33,15 @@ pub use stt::{
 };
 pub use stt_model::{
     SttDownloadProgress, SttDownloadStatus, SttModelManager, SttModelMetadata, GGML_MAGIC_BYTES,
+};
+pub use tts::{
+    contains_tamil_script, detect_text_language, validate_tts_text, SynthesizedAudio, TtsConfig,
+    TtsLanguage, TtsManager, TtsSpeakAccepted, TtsSpeakRequest, TtsState, TtsStatus,
+    TtsSynthesisBackend, TtsTelemetryEvent, TtsVoiceInfo, WindowsOneCoreBackend,
+    DEFAULT_TTS_ESTIMATED_RAM_MB, MAX_TTS_QUEUE_CAPACITY, MAX_TTS_TEXT_CHARS,
+};
+pub use tts_playback::{
+    prepare_mono_playback_samples, AudioOutputDeviceInfo, CpalPlaybackSink, PlaybackControl,
+    TtsPlaybackSink, MAX_PLAYBACK_FRAMES,
 };
 pub use vad::{VadConfig, VadDecision, VoiceActivityDetector, VAD_FRAME_SIZE};

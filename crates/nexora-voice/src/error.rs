@@ -66,6 +66,27 @@ pub enum VoiceError {
 
     #[error("STT transcription queue is full; utterance dropped to prevent memory growth")]
     SttQueueFull,
+
+    #[error("Offline TTS engine error: {0}")]
+    TtsEngineError(String),
+
+    #[error("TTS voice not found: {0}")]
+    TtsVoiceNotFound(String),
+
+    #[error("TTS audio output device unavailable: {0}")]
+    TtsAudioOutputUnavailable(String),
+
+    #[error("TTS invalid input: {0}")]
+    TtsInvalidInput(String),
+
+    #[error("TTS resource constraint: {0}")]
+    TtsResourceConstraint(String),
+
+    #[error("TTS speech queue is full; request dropped to prevent memory growth")]
+    TtsQueueFull,
+
+    #[error("TTS speech playback was cancelled")]
+    TtsCancelled,
 }
 
 pub type VoiceResult<T> = Result<T, VoiceError>;

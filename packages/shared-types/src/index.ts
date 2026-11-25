@@ -374,3 +374,80 @@ export interface SttTelemetryEvent {
   status: SttStatus;
   result?: SttTranscriptionResult | null;
 }
+
+// --- 10. Offline Text-to-Speech (TTS) Subsystem (Phase 3.4) ---
+export type TtsLanguage = 'auto' | 'english' | 'tamil';
+
+export type TtsState =
+  | 'idle'
+  | 'synthesizing'
+  | 'speaking'
+  | 'paused'
+  | 'stopping'
+  | 'error';
+
+export interface TtsVoiceInfo {
+  id: string;
+  name: string;
+  language: string;
+  gender: string;
+  vendor: string;
+  engine: string;
+  is_english: boolean;
+  is_tamil: boolean;
+}
+
+export interface TtsConfig {
+  enabled: boolean;
+  voice_id?: string | null;
+  language: TtsLanguage;
+  rate: number;
+  volume: number;
+}
+
+export interface TtsStatus {
+  state: TtsState;
+  enabled: boolean;
+  active_utterance_id?: string | null;
+  active_voice_id?: string | null;
+  active_voice_name?: string | null;
+  active_language?: string | null;
+  queued_count: number;
+  max_queue_capacity: number;
+  progress_pct: number;
+  playback_device_name?: string | null;
+  output_available: boolean;
+  english_voice_available: boolean;
+  tamil_voice_available: boolean;
+  installed_voice_count: number;
+  config: TtsConfig;
+  last_error?: string | null;
+  last_synthesis_ms?: number | null;
+  last_audio_duration_ms?: number | null;
+}
+
+export interface TtsSpeakAccepted {
+  utterance_id: string;
+  queue_position: number;
+  resolved_voice_id: string;
+  resolved_voice_name: string;
+  resolved_language: string;
+}
+
+export type TtsTelemetryEvent =
+  | { type: 'state_changed'; status: TtsStatus }
+  | { type: 'voice_list_updated'; voices: TtsVoiceInfo[] }
+  | {
+      type: 'playback_progress';
+      utterance_id: string;
+      progress_pct: number;
+      state: TtsState;
+    }
+  | {
+      type: 'playback_completed';
+      utterance_id: string;
+      voice_id: string;
+      duration_ms: number;
+      synthesis_ms: number;
+    }
+  | { type: 'error'; message: string; status: TtsStatus };
