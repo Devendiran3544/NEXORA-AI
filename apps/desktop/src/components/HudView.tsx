@@ -1,6 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { Mic, Send, Radio, Activity, X, Volume2, ShieldCheck } from 'lucide-react';
+import { SttLanguage } from '@nexora/shared-types';
+import {
+  Mic,
+  Send,
+  Radio,
+  Activity,
+  X,
+  Volume2,
+  ShieldCheck,
+  AlertCircle,
+  Loader2,
+  Check,
+  Globe,
+} from 'lucide-react';
 
 export const HudView: React.FC = () => {
   const {
@@ -16,19 +29,35 @@ export const HudView: React.FC = () => {
     stopVoice,
     loadVoiceDevices,
     initVoiceListener,
+    sttStatus,
+    sttLanguage,
+    lastTranscript,
+    sttError,
+    refreshSttStatus,
+    loadSttModels,
+    updateSttLanguage,
+    cancelSttTranscription,
+    clearTranscript,
+    initSttListeners,
   } = useAppStore();
 
   const [input, setInput] = useState('');
 
   useEffect(() => {
     loadVoiceDevices();
-    const cleanupPromise = initVoiceListener();
+    refreshSttStatus();
+    loadSttModels();
+    const cleanupVoice = initVoiceListener();
+    const cleanupStt = initSttListeners();
     return () => {
-      cleanupPromise.then((unlisten) => {
+      cleanupVoice.then((unlisten) => {
+        if (unlisten) unlisten();
+      });
+      cleanupStt.then((unlisten) => {
         if (unlisten) unlisten();
       });
     };
-  }, [loadVoiceDevices, initVoiceListener]);
+  }, [loadVoiceDevices, refreshSttStatus, loadSttModels, initVoiceListener, initSttListeners]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,6 +74,10 @@ export const HudView: React.FC = () => {
     }
   };
 
+  const isTranscribing = sttStatus?.state === 'transcribing';
+  const isLoadingModel = sttStatus?.state === 'loading_model';
+  const isSttReady = sttStatus?.state === 'ready' || isTranscribing;
+
   // Convert dBFS (-90 to 0) to 0-100% for audio meter
   const levelPercent = Math.min(
     100,
@@ -53,8 +86,10 @@ export const HudView: React.FC = () => {
 
   const getVoiceStateLabel = () => {
     if (isThinking) return 'AI SYNTHESIZING ON RYZEN 3 3300U...';
-    if (isSpeechDetected) return 'SPEECH DETECTED // INGESTING (16kHz MONO)';
-    if (isVoiceActive) return 'LISTENING (RNNOISE SUPPRESSION ACTIVE)...';
+    if (isLoadingModel) return 'LOADING OFFLINE WHISPER MODEL INTO RAM...';
+    if (isTranscribing) return 'TRANSCRIBING SPEECH LOCALLY (WHISPER.CPP)...';
+    if (isSpeechDetected) return 'SPEECH DETECTED // BUFFERING (16kHz MONO)...';
+    if (isVoiceActive) return 'LISTENING (RNNOISE + VAD ACTIVE)...';
     return 'AWAITING DIRECTIVE';
   };
 
@@ -78,12 +113,14 @@ export const HudView: React.FC = () => {
               <span className="text-xs font-mono font-bold tracking-widest text-cyan-300 uppercase">
                 NEXORA HUD // TACTICAL INTELLIGENCE
               </span>
-              <div className="flex items-center space-x-2 text-[10px] text-cyan-500/80 font-mono">
+              <div className="flex flex-wrap items-center gap-x-2 text-[10px] text-cyan-500/80 font-mono">
                 <span>STATUS: ONLINE</span>
                 <span>•</span>
                 <span>ROUTING: {routingMode.toUpperCase()}</span>
                 <span>•</span>
-                <span>AFFINITY: 3/4 CORES</span>
+                <span className={isSttReady ? 'text-cyan-300' : 'text-amber-400'}>
+                  STT: {isSttReady ? sttStatus?.active_model_id?.toUpperCase() || 'READY' : 'UNLOADED'}
+                </span>
                 <span>•</span>
                 <span className="flex items-center space-x-1 text-emerald-400">
                   <ShieldCheck className="w-3 h-3 inline" />
@@ -153,7 +190,9 @@ export const HudView: React.FC = () => {
           <div className="flex flex-col items-center space-y-1">
             <span
               className={`text-[11px] font-mono tracking-wider transition-colors ${
-                isSpeechDetected
+                isTranscribing
+                  ? 'text-amber-300 font-bold'
+                  : isSpeechDetected
                   ? 'text-emerald-300 font-bold'
                   : isVoiceActive
                   ? 'text-cyan-300'
@@ -180,6 +219,67 @@ export const HudView: React.FC = () => {
                 <span className="text-[10px] font-mono text-cyan-400/70">
                   {audioLevelDbfs > -99 ? `${audioLevelDbfs.toFixed(1)} dBFS` : 'SILENCE'}
                 </span>
+              </div>
+            )}
+
+            {/* Offline STT Active Status / Error / Transcript Box */}
+            {sttError && (
+              <div className="mt-2 px-3 py-1.5 rounded-lg bg-red-950/60 border border-red-500/40 text-red-300 text-[11px] font-mono flex items-center space-x-2 max-w-xl">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{sttError}</span>
+              </div>
+            )}
+
+            {isTranscribing && (
+              <div className="mt-2 px-3 py-1.5 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200 text-[11px] font-mono flex items-center space-x-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>Decoding 16kHz PCM offline via whisper.cpp...</span>
+                <button
+                  type="button"
+                  onClick={() => cancelSttTranscription()}
+                  className="ml-2 px-2 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-300 hover:bg-red-500/30 text-[10px]"
+                >
+                  CANCEL
+                </button>
+              </div>
+            )}
+
+            {lastTranscript && !isTranscribing && (
+              <div className="mt-2 w-full max-w-xl p-2.5 rounded-xl bg-cyan-950/40 border border-cyan-500/30 text-xs font-mono space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] text-cyan-400">
+                  <span>
+                    OFFLINE TRANSCRIPT // {lastTranscript.language.toUpperCase()} • {lastTranscript.inference_ms}ms (RTF {lastTranscript.real_time_factor.toFixed(2)})
+                  </span>
+                  <div className="flex items-center space-x-2">
+                    {!lastTranscript.is_blank_or_noise && lastTranscript.text && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInput((prev) =>
+                            prev ? `${prev} ${lastTranscript.text}` : lastTranscript.text
+                          )
+                        }
+                        className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/30 flex items-center space-x-1"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>USE TEXT</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => clearTranscript()}
+                      className="text-slate-400 hover:text-white"
+                      title="Clear Transcript"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <p className="text-cyan-100 leading-snug">
+                  {lastTranscript.is_blank_or_noise || !lastTranscript.text
+                    ? '[Silence / non-speech audio ignored]'
+                    : lastTranscript.text}
+                </p>
               </div>
             )}
           </div>
@@ -221,13 +321,33 @@ export const HudView: React.FC = () => {
                 ? 'bg-red-500/20 border-red-500/50 text-red-400'
                 : 'bg-cyan-950/40 border-cyan-500/30 text-cyan-400 hover:bg-cyan-500/20'
             }`}
-            title={isVoiceActive ? 'Stop Microphone Capture' : 'Start Microphone Capture'}
+            title={
+              isVoiceActive
+                ? 'Stop Microphone Capture'
+                : isSttReady
+                ? 'Start Offline Voice Capture & STT'
+                : 'Start Voice Capture (Load STT Model in Settings for Transcription)'
+            }
           >
             <Mic className="w-4 h-4" />
             <span className="text-[10px] font-mono uppercase">
               {isVoiceActive ? 'REC' : 'MIC'}
             </span>
           </button>
+
+          <div className="flex items-center space-x-1 px-2 py-2 rounded-xl bg-black/60 border border-cyan-500/30 text-cyan-300">
+            <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <select
+              aria-label="STT Language"
+              value={sttLanguage}
+              onChange={(e) => updateSttLanguage(e.target.value as SttLanguage)}
+              className="bg-transparent text-[10px] font-mono uppercase focus:outline-none cursor-pointer text-cyan-200"
+            >
+              <option value="auto" className="bg-slate-900">AUTO</option>
+              <option value="english" className="bg-slate-900">EN</option>
+              <option value="tamil" className="bg-slate-900">TA</option>
+            </select>
+          </div>
 
           <input
             type="text"

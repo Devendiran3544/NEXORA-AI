@@ -23,6 +23,8 @@ pub struct ResourceManager {
     max_cpu_threads: AtomicUsize,
     last_activity: RwLock<Instant>,
     loaded_model_ram_mb: AtomicUsize,
+    loaded_stt_ram_mb: AtomicUsize,
+    stt_last_activity: RwLock<Instant>,
     cancellation_registry: RwLock<HashMap<String, watch::Sender<bool>>>,
 }
 
@@ -39,11 +41,14 @@ impl ResourceManager {
             max_threads.min((cpu_count.saturating_sub(1)).max(1))
         };
 
+        let now = Instant::now();
         Self {
             memory_ceiling_mb: AtomicUsize::new(memory_ceiling_mb.max(512)),
             max_cpu_threads: AtomicUsize::new(clamped_threads),
-            last_activity: RwLock::new(Instant::now()),
+            last_activity: RwLock::new(now),
             loaded_model_ram_mb: AtomicUsize::new(0),
+            loaded_stt_ram_mb: AtomicUsize::new(0),
+            stt_last_activity: RwLock::new(now),
             cancellation_registry: RwLock::new(HashMap::new()),
         }
     }
@@ -87,6 +92,51 @@ impl ResourceManager {
         self.loaded_model_ram_mb.store(0, Ordering::SeqCst);
     }
 
+    pub fn record_stt_loaded(&self, ram_mb: usize) {
+        self.loaded_stt_ram_mb.store(ram_mb, Ordering::SeqCst);
+    }
+
+    pub fn record_stt_unloaded(&self) {
+        self.loaded_stt_ram_mb.store(0, Ordering::SeqCst);
+    }
+
+    pub fn get_loaded_llm_ram_mb(&self) -> usize {
+        self.loaded_model_ram_mb.load(Ordering::SeqCst)
+    }
+
+    pub fn get_loaded_stt_ram_mb(&self) -> usize {
+        self.loaded_stt_ram_mb.load(Ordering::SeqCst)
+    }
+
+    pub fn get_total_allocated_ram_mb(&self) -> usize {
+        self.loaded_model_ram_mb.load(Ordering::SeqCst)
+            + self.loaded_stt_ram_mb.load(Ordering::SeqCst)
+    }
+
+    pub async fn touch_stt_activity(&self) {
+        let mut act = self.stt_last_activity.write().await;
+        *act = Instant::now();
+    }
+
+    pub async fn stt_idle_seconds(&self) -> u64 {
+        let act = self.stt_last_activity.read().await;
+        act.elapsed().as_secs()
+    }
+
+    pub async fn should_auto_unload_stt(&self, timeout_minutes: usize) -> bool {
+        if self.loaded_stt_ram_mb.load(Ordering::SeqCst) == 0 {
+            return false;
+        }
+        let idle_secs = self.stt_idle_seconds().await;
+        let timeout_secs = (timeout_minutes as u64) * 60;
+        idle_secs >= timeout_secs
+    }
+
+    /// Returns clamped thread count tailored for CPU STT inference without saturating OS Core 0.
+    pub fn get_stt_threads(&self) -> usize {
+        self.max_cpu_threads.load(Ordering::SeqCst).clamp(1, 3)
+    }
+
     /// Queries Windows system memory using GlobalMemoryStatusEx.
     /// Returns available physical RAM in megabytes.
     pub fn probe_available_ram_mb() -> usize {
@@ -109,8 +159,8 @@ impl ResourceManager {
         4000
     }
 
-    /// Validates model loading against both:
-    /// 1. Configured admission ceiling (maximum memory pool NEXORA permits for AI models).
+    /// Validates LLM model loading against both:
+    /// 1. Configured admission ceiling (accounting for any currently loaded STT model).
     /// 2. Actual physical available RAM (with mandatory 1,500 MB Windows OS safety buffer).
     pub fn validate_model_loading_headroom(
         &self,
@@ -118,12 +168,15 @@ impl ResourceManager {
         available_ram_mb: usize,
     ) -> AiResult<()> {
         let ceiling = self.memory_ceiling_mb.load(Ordering::SeqCst);
+        let stt_ram = self.loaded_stt_ram_mb.load(Ordering::SeqCst);
+        let combined_ram = estimated_model_ram_mb + stt_ram;
 
-        if estimated_model_ram_mb > ceiling {
+        if combined_ram > ceiling {
             return Err(AiError::ResourceConstraint(format!(
-                "Model requires estimated {} MB RAM, which exceeds the configured admission ceiling of {} MB. \
+                "Model requires estimated {} MB RAM (combined {} MB with active STT {} MB), \
+                which exceeds the configured admission ceiling of {} MB. \
                 Please increase the ceiling in settings or choose a more compact model.",
-                estimated_model_ram_mb, ceiling
+                estimated_model_ram_mb, combined_ram, stt_ram, ceiling
             )));
         }
 
@@ -144,6 +197,45 @@ impl ResourceManager {
     pub fn validate_admission(&self, estimated_model_ram_mb: usize) -> AiResult<()> {
         let available_ram_mb = Self::probe_available_ram_mb();
         self.validate_model_loading_headroom(estimated_model_ram_mb, available_ram_mb)
+    }
+
+    /// Validates STT model loading against both:
+    /// 1. Configured admission ceiling (accounting for any currently loaded LLM model).
+    /// 2. Actual physical available RAM (with mandatory 1,500 MB Windows OS safety buffer).
+    pub fn validate_stt_headroom(
+        &self,
+        estimated_stt_ram_mb: usize,
+        available_ram_mb: usize,
+    ) -> AiResult<()> {
+        let ceiling = self.memory_ceiling_mb.load(Ordering::SeqCst);
+        let llm_ram = self.loaded_model_ram_mb.load(Ordering::SeqCst);
+        let combined_ram = llm_ram + estimated_stt_ram_mb;
+
+        if combined_ram > ceiling {
+            return Err(AiError::ResourceConstraint(format!(
+                "STT model requires estimated {} MB RAM (combined {} MB with active LLM {} MB), \
+                exceeding configured pool ceiling of {} MB. Unload LLM, raise the ceiling in Settings, \
+                or choose a lighter STT model.",
+                estimated_stt_ram_mb, combined_ram, llm_ram, ceiling
+            )));
+        }
+
+        let safety_buffer_mb = 1500;
+        if available_ram_mb < estimated_stt_ram_mb + safety_buffer_mb {
+            return Err(AiError::ResourceConstraint(format!(
+                "Insufficient system RAM for STT model: requires {} MB plus {} MB OS safety buffer, \
+                but only {} MB available.",
+                estimated_stt_ram_mb, safety_buffer_mb, available_ram_mb
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// Live OS admission check for STT model loading.
+    pub fn validate_stt_admission(&self, estimated_stt_ram_mb: usize) -> AiResult<()> {
+        let available_ram_mb = Self::probe_available_ram_mb();
+        self.validate_stt_headroom(estimated_stt_ram_mb, available_ram_mb)
     }
 
     pub async fn create_cancellation_handle(&self, request_id: &str) -> watch::Receiver<bool> {

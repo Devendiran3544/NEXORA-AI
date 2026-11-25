@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { IpcClient } from '../services/ipcClient';
-import { RoutingMode } from '@nexora/shared-types';
+import { RoutingMode, SttLanguage, SttModelMetadata } from '@nexora/shared-types';
 import {
   KeyRound,
   Cpu,
@@ -15,6 +15,15 @@ import {
   Clock,
   EyeOff,
   Mic,
+  AudioLines,
+  Download,
+  Trash2,
+  Play,
+  Square,
+  AlertTriangle,
+  Globe,
+  ShieldCheck,
+  Loader2,
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
@@ -33,6 +42,20 @@ export const SettingsView: React.FC = () => {
     isVoiceActive,
     startVoice,
     stopVoice,
+    sttStatus,
+    sttModels,
+    sttLanguage,
+    sttDownloadProgress,
+    sttError,
+    loadSttModels,
+    refreshSttStatus,
+    loadSttModel,
+    unloadSttModel,
+    downloadSttModel,
+    cancelSttDownload,
+    removeSttModel,
+    updateSttLanguage,
+    initSttListeners,
   } = useAppStore();
 
   const [provider, setProvider] = useState<'openai' | 'anthropic' | 'gemini'>('openai');
@@ -40,11 +63,21 @@ export const SettingsView: React.FC = () => {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [selectedDevice, setSelectedDevice] = useState<string>('');
+  const [confirmSttDownload, setConfirmSttDownload] = useState<SttModelMetadata | null>(null);
+  const [isSttBusy, setIsSttBusy] = useState(false);
 
   useEffect(() => {
     loadRoutingMode();
     loadVoiceDevices();
-  }, [loadRoutingMode, loadVoiceDevices]);
+    loadSttModels();
+    refreshSttStatus();
+    const cleanupStt = initSttListeners();
+    return () => {
+      cleanupStt.then((unlisten) => {
+        if (unlisten) unlisten();
+      });
+    };
+  }, [loadRoutingMode, loadVoiceDevices, loadSttModels, refreshSttStatus, initSttListeners]);
 
   if (!config) {
     return <div className="p-6 text-sm text-slate-400">Loading settings...</div>;
@@ -341,6 +374,267 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Offline Speech-to-Text (whisper.cpp) Engine & Model Manager (Phase 3.3) */}
+      <div className="acrylic-card rounded-2xl p-6 border border-white/10 space-y-5">
+        <div className="flex items-center justify-between border-b border-white/5 pb-3">
+          <div className="flex items-center space-x-3 text-slate-100 font-semibold text-sm">
+            <AudioLines className="w-4 h-4 text-cyan-400" />
+            <span>Offline Speech-to-Text (whisper.cpp CPU Engine)</span>
+          </div>
+          <div className="flex items-center space-x-2">
+            {sttStatus && sttStatus.ram_used_mb > 0 && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
+                {sttStatus.ram_used_mb.toFixed(0)} MB RSS
+              </span>
+            )}
+            <span
+              className={`text-[10px] font-mono px-2.5 py-0.5 rounded-full border uppercase ${
+                sttStatus?.state === 'ready' || sttStatus?.state === 'transcribing'
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                  : sttStatus?.state === 'error'
+                  ? 'bg-red-500/10 text-red-300 border-red-500/30'
+                  : 'bg-white/5 text-slate-400 border-white/10'
+              }`}
+            >
+              {sttStatus ? sttStatus.state.replace('_', ' ') : 'UNLOADED'}
+            </span>
+          </div>
+        </div>
+
+        <p className="text-xs text-slate-300 leading-relaxed">
+          Strictly local 16kHz in-memory transcription using quantized multilingual Whisper GGML models on CPU (AVX2). Zero cloud APIs, zero automatic downloads, and zero audio files stored on disk.
+        </p>
+
+        {sttError && (
+          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center space-x-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{sttError}</span>
+          </div>
+        )}
+
+        {/* Language Mode Selection */}
+        <div className="space-y-1.5">
+          <label className="text-xs font-medium text-slate-300 flex items-center justify-between">
+            <span className="flex items-center space-x-1.5">
+              <Globe className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Recognition Language Profile</span>
+            </span>
+            <span className="text-[10px] text-slate-400 font-mono">
+              Threads: {sttStatus?.threads ?? 2} CPU
+            </span>
+          </label>
+          <select
+            value={sttLanguage}
+            onChange={(e) => updateSttLanguage(e.target.value as SttLanguage)}
+            className="w-full bg-fluent-surface/80 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 font-mono"
+          >
+            <option value="auto">Auto-Detect (Multilingual English / Tamil / Code-Switching)</option>
+            <option value="english">English (en) — Optimized Latin Script</option>
+            <option value="tamil">Tamil (ta) — Tamil Script & Regional Phrasing</option>
+          </select>
+          <p className="text-[11px] text-fluent-muted">
+            Note: Whisper Small (Q5_1) improves Tamil and Tanglish recognition over Tiny/Base at higher RAM (~480 MB) and decode latency.
+          </p>
+        </div>
+
+        {/* Quantized Whisper Model Catalogue */}
+        <div className="space-y-3 pt-2 border-t border-white/5">
+          <div className="flex items-center justify-between text-xs text-slate-300 font-medium">
+            <span>Quantized Multilingual STT Models (.bin GGML)</span>
+            <span className="text-[10px] text-emerald-400 flex items-center space-x-1">
+              <ShieldCheck className="w-3 h-3" />
+              <span>SHA-256 Verified Downloads</span>
+            </span>
+          </div>
+
+          <div className="space-y-2.5">
+            {sttModels.map((model) => {
+              const sizeMb = (model.file_size_bytes / (1024 * 1024)).toFixed(0);
+              const dlProg = sttDownloadProgress[model.id];
+              const isDownloading = dlProg?.status === 'downloading' || dlProg?.status === 'verifying';
+
+              return (
+                <div
+                  key={model.id}
+                  className={`p-3.5 rounded-xl border transition-all ${
+                    model.is_active
+                      ? 'bg-cyan-950/30 border-cyan-500/40'
+                      : 'bg-fluent-surface/40 border-white/10'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center space-x-2">
+                        <span className="text-xs font-bold text-white">{model.name}</span>
+                        {model.is_active && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-semibold">
+                            Loaded
+                          </span>
+                        )}
+                        {model.is_installed && !model.is_valid && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/30 font-semibold">
+                            Corrupted / Incomplete
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400">{model.description}</p>
+                      <div className="flex flex-wrap gap-2 text-[10px] text-slate-400 font-mono">
+                        <span>Disk: {sizeMb} MB</span>
+                        <span>•</span>
+                        <span>Est. RAM: {model.ram_required_mb} MB</span>
+                        <span>•</span>
+                        <span>{model.recommended_for}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center space-x-2 shrink-0">
+                      {model.is_installed && model.is_valid ? (
+                        <>
+                          {model.is_active ? (
+                            <button
+                              type="button"
+                              disabled={isSttBusy}
+                              onClick={async () => {
+                                setIsSttBusy(true);
+                                try {
+                                  await unloadSttModel();
+                                } finally {
+                                  setIsSttBusy(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 flex items-center space-x-1"
+                            >
+                              <Square className="w-3 h-3" />
+                              <span>Unload</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isSttBusy || sttStatus?.state === 'loading_model'}
+                              onClick={async () => {
+                                setIsSttBusy(true);
+                                try {
+                                  await loadSttModel(model.id);
+                                } catch {
+                                  // handled by store sttError banner
+                                } finally {
+                                  setIsSttBusy(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white flex items-center space-x-1"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>Load</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={isSttBusy}
+                            onClick={() => removeSttModel(model.id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 border border-white/10"
+                            title="Delete STT model from disk"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      ) : isDownloading ? (
+                        <div className="flex items-center space-x-2">
+                          <span className="text-[11px] font-mono text-cyan-300 flex items-center space-x-1">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>
+                              {dlProg.status === 'verifying'
+                                ? 'Verifying SHA-256...'
+                                : `${dlProg.percent.toFixed(0)}%`}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => cancelSttDownload(model.id)}
+                            className="px-2 py-1 rounded bg-red-500/20 text-red-300 border border-red-500/30 text-[10px]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center space-x-2">
+                          {model.is_installed && !model.is_valid && (
+                            <button
+                              type="button"
+                              onClick={() => removeSttModel(model.id)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs bg-red-500/20 text-red-300 border border-red-500/30"
+                            >
+                              Clean Broken File
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setConfirmSttDownload(model)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white flex items-center space-x-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Download ({sizeMb} MB)</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {isDownloading && (
+                    <div className="mt-2.5 w-full bg-white/5 h-1.5 rounded-full overflow-hidden">
+                      <div
+                        className="bg-cyan-400 h-full transition-all duration-200"
+                        style={{ width: `${Math.min(100, Math.max(2, dlProg.percent))}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* User Consent Modal for STT Model Download */}
+      {confirmSttDownload && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="w-full max-w-md acrylic-card rounded-2xl p-6 border border-white/20 space-y-4 shadow-2xl">
+            <div className="flex items-center space-x-3 text-amber-400">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h4 className="font-bold text-white text-base">Authorize Offline STT Model Download</h4>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              You are initiating download of <span className="text-white font-semibold">{confirmSttDownload.name}</span> (~{(confirmSttDownload.file_size_bytes / (1024 * 1024)).toFixed(0)} MB) from HuggingFace (`ggerganov/whisper.cpp`).
+            </p>
+            <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-slate-300 space-y-1 font-mono">
+              <div>File: {confirmSttDownload.file_name}</div>
+              <div>Est. RAM: {confirmSttDownload.ram_required_mb} MB</div>
+              <div className="truncate">SHA-256: {confirmSttDownload.sha256}</div>
+            </div>
+            <div className="flex items-center justify-end space-x-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmSttDownload(null)}
+                className="px-4 py-2 rounded-xl text-xs text-slate-400 hover:text-white border border-white/10"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const m = confirmSttDownload;
+                  setConfirmSttDownload(null);
+                  downloadSttModel(m.id).catch(() => {});
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white"
+              >
+                Confirm & Download
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Windows Credential Manager Security Vault */}
       <div className="acrylic-card rounded-2xl p-6 border border-white/10 space-y-5">

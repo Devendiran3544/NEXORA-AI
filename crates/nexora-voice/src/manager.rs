@@ -3,6 +3,7 @@ use crate::denoiser::AudioDenoiser;
 use crate::error::{VoiceError, VoiceResult};
 use crate::format::{downmix_to_mono, f32_to_i16, AudioResampler, CANONICAL_SAMPLE_RATE};
 use crate::state::{AudioState, AudioStateMachine};
+use crate::stt::AudioUtterance;
 use crate::vad::{VadConfig, VoiceActivityDetector, VAD_FRAME_SIZE};
 use cpal::traits::DeviceTrait;
 use crossbeam_channel::{bounded, Receiver};
@@ -10,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use tracing::{error, info, warn};
+use zeroize::Zeroize;
 
 // Safety ceiling: Maximum 30 seconds of 16kHz mono audio (~1.92 MB RAM)
 pub const MAX_UTTERANCE_SAMPLES: usize = 16_000 * 30;
@@ -64,6 +66,7 @@ struct AudioWorkerParams {
     channels: u16,
     utterance_buf: Arc<Mutex<Vec<f32>>>,
     last_completed: Arc<Mutex<Option<Vec<i16>>>>,
+    utterance_sink: Option<mpsc::Sender<AudioUtterance>>,
 }
 
 pub struct VoiceManager {
@@ -77,6 +80,7 @@ pub struct VoiceManager {
     last_error: RwLock<Option<String>>,
     utterance_buffer: Arc<Mutex<Vec<f32>>>,
     last_completed_utterance: Arc<Mutex<Option<Vec<i16>>>>,
+    utterance_sink: RwLock<Option<mpsc::Sender<AudioUtterance>>>,
 }
 
 impl VoiceManager {
@@ -93,6 +97,7 @@ impl VoiceManager {
             last_error: RwLock::new(None),
             utterance_buffer: Arc::new(Mutex::new(Vec::with_capacity(16_000 * 5))),
             last_completed_utterance: Arc::new(Mutex::new(None)),
+            utterance_sink: RwLock::new(None),
         }
     }
 }
@@ -104,6 +109,12 @@ impl Default for VoiceManager {
 }
 
 impl VoiceManager {
+    /// Connects a non-blocking bounded STT utterance queue sender to receive finalized speech segments.
+    pub async fn set_utterance_sink(&self, sink: Option<mpsc::Sender<AudioUtterance>>) {
+        let mut guard = self.utterance_sink.write().await;
+        *guard = sink;
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<VoiceTelemetryEvent> {
         self.status_tx.subscribe()
     }
@@ -216,6 +227,15 @@ impl VoiceManager {
         // 3. Transition to LISTENING
         self.state_machine.transition(AudioState::Listening)?;
 
+        // Scrub any leftover buffer before spawning a fresh capture session
+        {
+            let mut u_guard = self.utterance_buffer.lock().await;
+            u_guard.zeroize();
+            u_guard.clear();
+        }
+
+        let sink_clone = self.utterance_sink.read().await.clone();
+
         // 4. Spawn background processing worker
         let params = AudioWorkerParams {
             raw_rx,
@@ -228,6 +248,7 @@ impl VoiceManager {
             channels: stream_config.channels(),
             utterance_buf: self.utterance_buffer.clone(),
             last_completed: self.last_completed_utterance.clone(),
+            utterance_sink: sink_clone,
         };
 
         let handle = std::thread::Builder::new()
@@ -243,6 +264,7 @@ impl VoiceManager {
     }
 
     /// Stops audio capture and terminates the background processing thread cleanly.
+    /// Any in-progress speech segment exceeding minimum duration (~120ms) is flushed to STT.
     pub async fn stop_capture(&self) -> VoiceResult<()> {
         let current = self.state_machine.current();
         if !current.is_active() && current != AudioState::Error {
@@ -265,9 +287,50 @@ impl VoiceManager {
             let _ = h.join();
         }
 
+        // Flush any buffered active utterance accumulated prior to manual Stop (Push-to-Talk flow)
+        {
+            let mut u_guard = self.utterance_buffer.lock().await;
+            let mut l_guard = self.last_completed_utterance.lock().await;
+            let sink = self.utterance_sink.read().await;
+            Self::flush_utterance_samples(&mut u_guard, &mut l_guard, &sink, VAD_FRAME_SIZE * 4);
+        }
+
         let _ = self.state_machine.transition(AudioState::Idle);
         info!("Audio capture stopped cleanly. State: IDLE");
         Ok(())
+    }
+
+    fn flush_utterance_samples(
+        buf: &mut Vec<f32>,
+        last_completed: &mut Option<Vec<i16>>,
+        utterance_sink: &Option<mpsc::Sender<AudioUtterance>>,
+        min_samples: usize,
+    ) {
+        let sample_count = buf.len();
+        if sample_count >= min_samples {
+            let i16_samples = f32_to_i16(buf);
+            *last_completed = Some(i16_samples.clone());
+            if let Some(sink) = utterance_sink {
+                let utt = AudioUtterance::from_canonical_pcm(i16_samples);
+                match sink.try_send(utt) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        warn!(
+                            "STT queue full; dropped finalized utterance without blocking capture."
+                        );
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        warn!("STT queue closed; finalized utterance retained locally only.");
+                    }
+                }
+            }
+            info!(
+                "Finalized speech utterance (length: {} samples)",
+                sample_count
+            );
+        }
+        buf.zeroize();
+        buf.clear();
     }
 
     /// Audio processing pipeline running in dedicated high-priority thread:
@@ -284,6 +347,7 @@ impl VoiceManager {
             channels,
             utterance_buf,
             last_completed,
+            utterance_sink,
         } = params;
 
         let mut denoiser = AudioDenoiser::new(config.rnnoise_enabled);
@@ -340,17 +404,13 @@ impl VoiceManager {
 
                     // Finalize speech utterance for downstream STT
                     let mut u_guard = utterance_buf.blocking_lock();
-                    if !u_guard.is_empty() {
-                        let sample_count = u_guard.len();
-                        let i16_samples = f32_to_i16(&u_guard);
-                        let mut l_guard = last_completed.blocking_lock();
-                        *l_guard = Some(i16_samples);
-                        u_guard.clear();
-                        info!(
-                            "Finalized speech utterance (length: {} samples)",
-                            sample_count
-                        );
-                    }
+                    let mut l_guard = last_completed.blocking_lock();
+                    Self::flush_utterance_samples(
+                        &mut u_guard,
+                        &mut l_guard,
+                        &utterance_sink,
+                        VAD_FRAME_SIZE,
+                    );
                 }
 
                 // If speech active, accumulate into bounded utterance buffer
@@ -384,7 +444,7 @@ impl VoiceManager {
         info!("NexoraAudioWorker loop terminated.");
     }
 
-    /// Retrieves the last finalized speech utterance as 16kHz 16-bit PCM (for future STT ingestion).
+    /// Retrieves and consumes the last finalized speech utterance as 16kHz 16-bit PCM.
     pub async fn get_last_utterance(&self) -> Option<Vec<i16>> {
         let mut guard = self.last_completed_utterance.lock().await;
         guard.take()

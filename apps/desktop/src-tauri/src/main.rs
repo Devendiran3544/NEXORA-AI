@@ -9,7 +9,7 @@ use nexora_core::{CoreEngine, EventBus};
 use nexora_modules::{async_trait, ModuleManifest, ModuleRegistry, ModuleUiConfig, NexoraModule};
 use nexora_security::{AuditLogger, Capability, PermissionGuard};
 use nexora_storage::StorageEngine;
-use nexora_voice::VoiceManager;
+use nexora_voice::{SttManager, SttModelManager, VoiceManager};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::info;
@@ -149,13 +149,29 @@ async fn main() {
     );
     let permissions = Arc::new(PermissionGuard::default());
     let _ = permissions.grant("nexora.desktop", Capability::VoiceAudioIo);
+    let _ = permissions.grant("nexora.desktop", Capability::AiInferenceLocal);
     let audit = Arc::new(AuditLogger::new());
     let orchestrator = Arc::new(AiOrchestrator::new());
+    orchestrator
+        .resource_manager()
+        .set_memory_ceiling(engine.config().memory_ceiling_mb);
     let sidecar = Arc::new(SidecarProcessManager::new(
         8080,
         orchestrator.local_provider(),
     ));
     let voice_manager = Arc::new(VoiceManager::default());
+    let stt_model_manager = Arc::new(SttModelManager::new(None));
+    let stt_manager = Arc::new(SttManager::new(
+        stt_model_manager,
+        orchestrator.resource_manager(),
+    ));
+    let stt_sink = stt_manager.ensure_worker_started().await;
+    voice_manager.set_utterance_sink(Some(stt_sink)).await;
+
+    let shutdown_voice = voice_manager.clone();
+    let shutdown_stt = stt_manager.clone();
+    let shutdown_sidecar = sidecar.clone();
+
     let event_bus = EventBus::default();
 
     let modules = Arc::new(ModuleRegistry::new(event_bus, permissions.clone()));
@@ -179,18 +195,28 @@ async fn main() {
         permissions,
         sidecar,
         voice_manager,
+        stt_manager,
     };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(app_state)
         .setup(|app| {
             use tauri::{Emitter, Manager};
             let handle = app.handle().clone();
             let state = app.state::<AppState>();
             let mut rx = state.voice_manager.subscribe_telemetry();
+            let voice_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 while let Ok(evt) = rx.recv().await {
-                    let _ = handle.emit("voice-telemetry", evt);
+                    let _ = voice_handle.emit("voice-telemetry", evt);
+                }
+            });
+
+            let mut stt_rx = state.stt_manager.subscribe();
+            let stt_handle = handle;
+            tauri::async_runtime::spawn(async move {
+                while let Ok(evt) = stt_rx.recv().await {
+                    let _ = stt_handle.emit("stt-telemetry", evt);
                 }
             });
             Ok(())
@@ -225,7 +251,39 @@ async fn main() {
             voice_get_status,
             voice_list_devices,
             voice_update_config,
+            stt_list_models,
+            stt_get_status,
+            stt_load_model,
+            stt_unload_model,
+            stt_download_model,
+            stt_cancel_download,
+            stt_get_download_progress,
+            stt_remove_model,
+            stt_update_config,
+            stt_transcribe_last_utterance,
+            stt_cancel_transcription,
         ])
-        .run(tauri::generate_context!())
-        .expect("Error while running NEXORA AI desktop application");
+        .build(tauri::generate_context!())
+        .expect("Error while building NEXORA AI desktop application");
+
+    app.run(move |_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            let vm = shutdown_voice.clone();
+            let sm = shutdown_stt.clone();
+            let sc = shutdown_sidecar.clone();
+            let _ = std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(async move {
+                        let _ = vm.stop_capture().await;
+                        sm.shutdown().await;
+                        let _ = sc.stop().await;
+                    });
+                }
+            })
+            .join();
+        }
+    });
 }

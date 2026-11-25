@@ -11,6 +11,11 @@ import {
   ResourceSnapshot,
   RoutingMode,
   StorageUsageReport,
+  SttConfig,
+  SttDownloadProgress,
+  SttModelMetadata,
+  SttStatus,
+  SttTranscriptionResult,
   SystemHealth,
   VoiceConfig,
   VoiceStatus,
@@ -192,6 +197,62 @@ export class IpcClient {
       rnnoiseEnabled: rnnoiseEnabled !== undefined ? rnnoiseEnabled : null,
       vadSensitivity: vadSensitivity !== undefined ? vadSensitivity : null,
     });
+  }
+
+  // --- Offline Speech-to-Text (STT) Management (Phase 3.3) ---
+
+  public static async listSttModels(): Promise<SttModelMetadata[]> {
+    return this.invoke<SttModelMetadata[]>('stt_list_models');
+  }
+
+  public static async getSttStatus(): Promise<SttStatus> {
+    return this.invoke<SttStatus>('stt_get_status');
+  }
+
+  public static async loadSttModel(modelId: string): Promise<SttStatus> {
+    return this.invoke<SttStatus>('stt_load_model', { modelId });
+  }
+
+  public static async unloadSttModel(): Promise<SttStatus> {
+    return this.invoke<SttStatus>('stt_unload_model');
+  }
+
+  public static async downloadSttModel(modelId: string): Promise<string> {
+    return this.invoke<string>('stt_download_model', { modelId });
+  }
+
+  public static async cancelSttDownload(modelId: string): Promise<void> {
+    return this.invoke<void>('stt_cancel_download', { modelId });
+  }
+
+  public static async getSttDownloadProgress(modelId: string): Promise<SttDownloadProgress | null> {
+    return this.invoke<SttDownloadProgress | null>('stt_get_download_progress', { modelId });
+  }
+
+  public static async removeSttModel(modelId: string): Promise<void> {
+    return this.invoke<void>('stt_remove_model', { modelId });
+  }
+
+  public static async updateSttConfig(opts: {
+    language?: string;
+    modelId?: string;
+    suppressNonSpeech?: boolean;
+    maxThreads?: number;
+  }): Promise<SttConfig> {
+    return this.invoke<SttConfig>('stt_update_config', {
+      language: opts.language ?? null,
+      modelId: opts.modelId ?? null,
+      suppressNonSpeech: opts.suppressNonSpeech ?? null,
+      maxThreads: opts.maxThreads ?? null,
+    });
+  }
+
+  public static async transcribeLastUtterance(): Promise<SttTranscriptionResult> {
+    return this.invoke<SttTranscriptionResult>('stt_transcribe_last_utterance');
+  }
+
+  public static async cancelSttTranscription(): Promise<boolean> {
+    return this.invoke<boolean>('stt_cancel_transcription');
   }
 
   // --- Dev Fallback Simulation ---
@@ -466,6 +527,138 @@ export class IpcClient {
           vad_sensitivity: args?.vadSensitivity !== undefined ? (args.vadSensitivity as number) : 0.5,
           selected_device_name: undefined,
         } as unknown as T;
+
+      case 'stt_list_models':
+        return [
+          {
+            id: 'whisper-tiny-q5_1',
+            name: 'Whisper Tiny Multilingual (Q5_1)',
+            family: 'Whisper.cpp GGML',
+            quantization: 'Q5_1',
+            file_name: 'ggml-tiny-q5_1.bin',
+            file_size_bytes: 32152673,
+            sha256: '818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7',
+            source_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin',
+            ram_required_mb: 120,
+            supported_languages: ['en', 'ta', 'auto'],
+            recommended_for: 'Ultra-low memory & fastest English latency',
+            is_installed: false,
+            is_valid: false,
+            is_active: false,
+            description: 'Smallest 39M multilingual quantized model.',
+          },
+          {
+            id: 'whisper-base-q5_1',
+            name: 'Whisper Base Multilingual (Q5_1)',
+            family: 'Whisper.cpp GGML',
+            quantization: 'Q5_1',
+            file_name: 'ggml-base-q5_1.bin',
+            file_size_bytes: 59707625,
+            sha256: '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898',
+            source_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin',
+            ram_required_mb: 185,
+            supported_languages: ['en', 'ta', 'auto'],
+            recommended_for: 'Recommended default for Ryzen 3 3300U CPU',
+            is_installed: true,
+            is_valid: true,
+            is_active: false,
+            description: 'Balanced 74M multilingual Q5_1 model.',
+          },
+          {
+            id: 'whisper-small-q5_1',
+            name: 'Whisper Small Multilingual (Q5_1)',
+            family: 'Whisper.cpp GGML',
+            quantization: 'Q5_1',
+            file_name: 'ggml-small-q5_1.bin',
+            file_size_bytes: 190085487,
+            sha256: 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb',
+            source_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
+            ram_required_mb: 480,
+            supported_languages: ['en', 'ta', 'auto'],
+            recommended_for: 'Best offline Tamil & Tanglish accuracy on CPU',
+            is_installed: false,
+            is_valid: false,
+            is_active: false,
+            description: 'Higher-capacity 244M multilingual quantized model.',
+          },
+        ] as unknown as T;
+
+      case 'stt_get_status':
+        return {
+          state: 'unloaded',
+          active_model_id: null,
+          language: 'auto',
+          threads: 2,
+          ram_used_mb: 0,
+          binary_available: true,
+          queue_depth: 0,
+          last_error: null,
+        } as unknown as T;
+
+      case 'stt_load_model':
+        return {
+          state: 'ready',
+          active_model_id: (args?.modelId as string) || 'whisper-base-q5_1',
+          language: 'auto',
+          threads: 2,
+          ram_used_mb: 168.2,
+          binary_available: true,
+          queue_depth: 0,
+          last_error: null,
+        } as unknown as T;
+
+      case 'stt_unload_model':
+        return {
+          state: 'unloaded',
+          active_model_id: null,
+          language: 'auto',
+          threads: 2,
+          ram_used_mb: 0,
+          binary_available: true,
+          queue_depth: 0,
+          last_error: null,
+        } as unknown as T;
+
+      case 'stt_update_config': {
+        const rawLang = ((args?.language as string) || 'auto').toLowerCase();
+        const normalizedLang =
+          rawLang === 'en' || rawLang === 'english'
+            ? 'english'
+            : rawLang === 'ta' || rawLang === 'tamil'
+            ? 'tamil'
+            : 'auto';
+        return {
+          model_id: (args?.modelId as string) || 'whisper-base-q5_1',
+          language: normalizedLang,
+          suppress_non_speech: args?.suppressNonSpeech !== null ? Boolean(args?.suppressNonSpeech) : true,
+          max_threads: (args?.maxThreads as number) || 2,
+        } as unknown as T;
+      }
+
+      case 'stt_download_model':
+        return '.nexora/models/stt/ggml-base-q5_1.bin' as unknown as T;
+
+      case 'stt_get_download_progress':
+        return null as unknown as T;
+
+      case 'stt_transcribe_last_utterance':
+        return {
+          utterance_id: 'utt-sim-001',
+          text: 'Hello NEXORA offline status check.',
+          language: 'english',
+          detected_language_probability: 0.96,
+          duration_ms: 1800,
+          inference_ms: 340,
+          real_time_factor: 0.189,
+          model_id: 'whisper-base-q5_1',
+          is_local: true,
+          is_blank_or_noise: false,
+          segments: [],
+          timestamp_utc: new Date().toISOString(),
+        } as unknown as T;
+
+      case 'stt_cancel_transcription':
+        return true as unknown as T;
 
       default:
         return {} as T;

@@ -1,11 +1,18 @@
+pub mod audio_wav;
 pub mod capture;
 pub mod denoiser;
 pub mod error;
 pub mod format;
 pub mod manager;
 pub mod state;
+pub mod stt;
+pub mod stt_model;
 pub mod vad;
 
+pub use audio_wav::{
+    build_whisper_multipart_body, encode_f32_canonical_wav_in_memory, encode_pcm16_wav_in_memory,
+    WAV_HEADER_BYTES,
+};
 pub use capture::{AudioDeviceInfo, AudioDeviceManager};
 pub use denoiser::AudioDenoiser;
 pub use error::{VoiceError, VoiceResult};
@@ -17,4 +24,12 @@ pub use manager::{
     VoiceConfig, VoiceManager, VoiceStatus, VoiceTelemetryEvent, MAX_UTTERANCE_SAMPLES,
 };
 pub use state::{AudioState, AudioStateMachine};
+pub use stt::{
+    sanitize_whisper_text, AudioUtterance, SttConfig, SttInferenceBackend, SttLanguage, SttManager,
+    SttSegment, SttState, SttStatus, SttTelemetryEvent, SttTranscriptionResult,
+    WhisperServerBackend, MAX_STT_QUEUE_CAPACITY,
+};
+pub use stt_model::{
+    SttDownloadProgress, SttDownloadStatus, SttModelManager, SttModelMetadata, GGML_MAGIC_BYTES,
+};
 pub use vad::{VadConfig, VadDecision, VoiceActivityDetector, VAD_FRAME_SIZE};

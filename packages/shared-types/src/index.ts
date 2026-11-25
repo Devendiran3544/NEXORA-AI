@@ -279,3 +279,98 @@ export interface VoiceTelemetryEvent {
   speech_probability: number;
   state_changed: boolean;
 }
+
+// --- 9. Offline Speech-to-Text (STT) Subsystem (Phase 3.3) ---
+export type SttLanguage = 'auto' | 'english' | 'tamil';
+
+export type SttState =
+  | 'unloaded'
+  | 'loading_model'
+  | 'ready'
+  | 'transcribing'
+  | 'error';
+
+export type SttDownloadStatus =
+  | 'pending'
+  | 'downloading'
+  | 'verifying'
+  | 'completed'
+  | 'cancelled'
+  | 'failed';
+
+export interface SttModelMetadata {
+  id: string;
+  name: string;
+  family: string;
+  quantization: string;
+  file_name: string;
+  file_size_bytes: number;
+  sha256: string;
+  source_url: string;
+  ram_required_mb: number;
+  supported_languages: string[];
+  recommended_for: string;
+  is_installed: boolean;
+  is_valid: boolean;
+  validation_error?: string | null;
+  installed_path?: string | null;
+  is_active: boolean;
+  description: string;
+}
+
+export interface SttDownloadProgress {
+  model_id: string;
+  bytes_downloaded: number;
+  total_bytes: number;
+  percent: number;
+  speed_bytes_per_sec: number;
+  eta_seconds: number;
+  status: SttDownloadStatus;
+  error_message?: string | null;
+}
+
+export interface SttConfig {
+  model_id: string;
+  language: SttLanguage;
+  suppress_non_speech: boolean;
+  max_threads?: number | null;
+}
+
+export interface SttSegment {
+  id: number;
+  text: string;
+  start_sec: number;
+  end_sec: number;
+  no_speech_prob: number;
+}
+
+export interface SttTranscriptionResult {
+  utterance_id: string;
+  text: string;
+  language: string;
+  detected_language_probability?: number | null;
+  duration_ms: number;
+  inference_ms: number;
+  real_time_factor: number;
+  model_id: string;
+  is_local: boolean;
+  is_blank_or_noise: boolean;
+  segments: SttSegment[];
+  timestamp_utc: string;
+}
+
+export interface SttStatus {
+  state: SttState;
+  active_model_id?: string | null;
+  language: SttLanguage;
+  threads: number;
+  ram_used_mb: number;
+  binary_available: boolean;
+  queue_depth: number;
+  last_error?: string | null;
+}
+
+export interface SttTelemetryEvent {
+  status: SttStatus;
+  result?: SttTranscriptionResult | null;
+}

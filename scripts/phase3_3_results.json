@@ -1,0 +1,135 @@
+{
+  "timestamp_utc": "2026-11-25T03:09:58Z",
+  "phase": "3.3",
+  "description": "Offline Speech-to-Text (whisper.cpp CPU Engine)",
+  "automated_tests": {
+    "rust_fmt": {
+      "status": "PASS",
+      "duration_s": 2.5
+    },
+    "rust_clippy": {
+      "status": "PASS",
+      "duration_s": 78.14
+    },
+    "rust_workspace_tests": {
+      "status": "PASS",
+      "duration_s": 212.99
+    },
+    "frontend_typecheck": {
+      "status": "PASS",
+      "duration_s": 22.74
+    },
+    "frontend_vitest": {
+      "status": "PASS",
+      "duration_s": 60.28
+    }
+  },
+  "speech_benchmarks": {
+    "whisper-tiny-q5_1": {
+      "load_s": 6.379,
+      "init_rss_mb": 82.77,
+      "clips": {
+        "english_jfk": {
+          "duration_s": 11.0,
+          "inference_s": 5.288,
+          "rtf": 0.481,
+          "peak_rss_mb": 121.52,
+          "language_param": "en",
+          "detected_language": "english",
+          "text": "And so my fellow Americans ask not what your country can do\n for you, ask what you can do for your country."
+        },
+        "tamil_human": {
+          "duration_s": 16.85,
+          "inference_s": 9.838,
+          "rtf": 0.584,
+          "peak_rss_mb": 121.07,
+          "language_param": "ta",
+          "detected_language": "malayalam",
+          "text": "ஏன் நடப் பிருத்து சாம்பிருப் பின்னையில் இருக்கிறாயா?\n ஏன் நடப் பிருத்து சாம்பிருப் பின்னையில் இருக்கிறாயா?\n ஏன் நடப் பிருத்து சாம்பிருப் பின்னையில் இருக்கிறாயா?\n ஏன் நடப் பிருத்து சாம்பிருப் பின்னையில் இருக்கிறாயா?"
+        },
+        "tanglish_mixed_auto": {
+          "duration_s": 9.35,
+          "inference_s": 6.5,
+          "rtf": 0.695,
+          "peak_rss_mb": 121.79,
+          "language_param": "auto",
+          "detected_language": "english",
+          "text": "Hi, another bit is Soundtrabbing.\n Not Chenila can open system monitor and export local report\n."
+        }
+      }
+    },
+    "whisper-base-q5_1": {
+      "load_s": 1.198,
+      "init_rss_mb": 121.98,
+      "clips": {
+        "english_jfk": {
+          "duration_s": 11.0,
+          "inference_s": 11.631,
+          "rtf": 1.057,
+          "peak_rss_mb": 170.38,
+          "language_param": "en",
+          "detected_language": "english",
+          "text": "And so my fellow Americans ask not what your country can do\n for you, ask what you can do for your country."
+        },
+        "tamil_human": {
+          "duration_s": 16.85,
+          "inference_s": 14.654,
+          "rtf": 0.87,
+          "peak_rss_mb": 170.23,
+          "language_param": "ta",
+          "detected_language": "tamil",
+          "text": "ராய், இன்னுடைய ராஞ்சம் பிற்பும் மாத்திருந்து,\n சின்னையில்லாம் நான் கடத்ததைப் 15 விருஷ்மார்க்கு,\n நான் படித்துவில்லையில்லாம் சின்னையில்லதாம்\n இப்போது வேலைப் பார்க்கிறோது சின்னையில்லாம் வேலைப் பார்க்கிற\nோம்."
+        },
+        "tanglish_mixed_auto": {
+          "duration_s": 9.35,
+          "inference_s": 17.341,
+          "rtf": 1.855,
+          "peak_rss_mb": 170.55,
+          "language_param": "auto",
+          "detected_language": "english",
+          "text": "Hi, in a little bit of sound prepping, my channel open\n system monitor and export local report."
+        }
+      }
+    },
+    "whisper-small-q5_1": {
+      "load_s": 3.372,
+      "init_rss_mb": 296.12,
+      "clips": {
+        "english_jfk": {
+          "duration_s": 11.0,
+          "inference_s": 36.129,
+          "rtf": 3.284,
+          "peak_rss_mb": 364.64,
+          "language_param": "en",
+          "detected_language": "english",
+          "text": "And so my fellow Americans, ask not what your country can\n do for you, ask what you can do for your country."
+        },
+        "tamil_human": {
+          "duration_s": 16.85,
+          "inference_s": 47.333,
+          "rtf": 2.809,
+          "peak_rss_mb": 364.5,
+          "language_param": "ta",
+          "detected_language": "tamil",
+          "text": "வணக்கம் என்னுடைய பெயர் சாம்பிர்பின் நான் சென்னேலி இருக்கிறே\nன்\n சென்னேலில்தான் நான் கிட்டத்து 15 வருஷ்மா இருக்கிறேன்\n நான் படித்தது இல்லாமே சென்னேலில்தான்\n இப்போது நான் வேலை பாக்குவதும் சென்னேலில்தான் வேலை பாக்குகிற\nேன்"
+        },
+        "tanglish_mixed_auto": {
+          "duration_s": 9.35,
+          "inference_s": 57.266,
+          "rtf": 6.125,
+          "peak_rss_mb": 365.71,
+          "language_param": "auto",
+          "detected_language": "english",
+          "text": "Hi, my name is Sam Prabin, I am in Chennai."
+        }
+      }
+    }
+  },
+  "privacy_verification": {
+    "leaked_repo_audio_files": 0,
+    "models_gitignored": true,
+    "binaries_gitignored": true,
+    "status": "PASS"
+  },
+  "overall_result": "PASS"
+}

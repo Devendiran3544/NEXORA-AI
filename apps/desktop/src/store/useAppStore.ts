@@ -10,6 +10,12 @@ import {
   ResourceSnapshot,
   RoutingMode,
   StorageUsageReport,
+  SttDownloadProgress,
+  SttLanguage,
+  SttModelMetadata,
+  SttStatus,
+  SttTelemetryEvent,
+  SttTranscriptionResult,
   SystemHealth,
   UiMode,
   VoiceStatus,
@@ -81,6 +87,27 @@ interface AppStoreState {
   updateVoiceSettings: (rnnoise?: boolean, vadSensitivity?: number) => Promise<void>;
   handleVoiceTelemetry: (event: VoiceTelemetryEvent) => void;
   initVoiceListener: () => Promise<(() => void) | undefined>;
+
+  // Offline Speech-to-Text (STT) Subsystem (Phase 3.3)
+  sttStatus: SttStatus | null;
+  sttModels: SttModelMetadata[];
+  sttLanguage: SttLanguage;
+  sttDownloadProgress: Record<string, SttDownloadProgress>;
+  lastTranscript: SttTranscriptionResult | null;
+  sttError: string | null;
+  loadSttModels: () => Promise<void>;
+  refreshSttStatus: () => Promise<void>;
+  loadSttModel: (modelId: string) => Promise<void>;
+  unloadSttModel: () => Promise<void>;
+  downloadSttModel: (modelId: string) => Promise<void>;
+  cancelSttDownload: (modelId: string) => Promise<void>;
+  removeSttModel: (modelId: string) => Promise<void>;
+  updateSttLanguage: (language: SttLanguage) => Promise<void>;
+  cancelSttTranscription: () => Promise<void>;
+  handleSttTelemetry: (event: SttTelemetryEvent) => void;
+  handleSttDownloadProgress: (progress: SttDownloadProgress) => void;
+  clearTranscript: () => void;
+  initSttListeners: () => Promise<(() => void) | undefined>;
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -477,6 +504,227 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return unlisten;
       } catch (err) {
         console.warn('Tauri event listen not available:', err);
+      }
+    }
+    return undefined;
+  },
+
+  // Offline Speech-to-Text (STT) Subsystem (Phase 3.3)
+  sttStatus: null,
+  sttModels: [],
+  sttLanguage: 'auto',
+  sttDownloadProgress: {},
+  lastTranscript: null,
+  sttError: null,
+
+  loadSttModels: async () => {
+    try {
+      const sttModels = await IpcClient.listSttModels();
+      set({ sttModels });
+    } catch (err) {
+      console.error('Failed to list STT models:', err);
+    }
+  },
+
+  refreshSttStatus: async () => {
+    try {
+      const sttStatus = await IpcClient.getSttStatus();
+      set({
+        sttStatus,
+        sttLanguage: sttStatus.language,
+        sttError: sttStatus.last_error || null,
+      });
+    } catch (err) {
+      console.error('Failed to fetch STT status:', err);
+    }
+  },
+
+  loadSttModel: async (modelId: string) => {
+    set({ sttError: null });
+    try {
+      const sttStatus = await IpcClient.loadSttModel(modelId);
+      set({ sttStatus, sttError: null });
+      await get().loadSttModels();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ sttError: msg });
+      throw err;
+    }
+  },
+
+  unloadSttModel: async () => {
+    set({ sttError: null });
+    try {
+      const sttStatus = await IpcClient.unloadSttModel();
+      set({ sttStatus });
+      await get().loadSttModels();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ sttError: msg });
+    }
+  },
+
+  downloadSttModel: async (modelId: string) => {
+    set((state) => ({
+      sttError: null,
+      sttDownloadProgress: {
+        ...state.sttDownloadProgress,
+        [modelId]: {
+          model_id: modelId,
+          bytes_downloaded: 0,
+          total_bytes: 0,
+          percent: 0,
+          speed_bytes_per_sec: 0,
+          eta_seconds: 0,
+          status: 'downloading',
+          error_message: null,
+        },
+      },
+    }));
+
+    try {
+      await IpcClient.downloadSttModel(modelId);
+      set((state) => {
+        const existing = state.sttDownloadProgress[modelId];
+        return {
+          sttDownloadProgress: {
+            ...state.sttDownloadProgress,
+            [modelId]: {
+              ...(existing || {
+                model_id: modelId,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+                speed_bytes_per_sec: 0,
+                eta_seconds: 0,
+              }),
+              percent: 100,
+              status: 'completed',
+              error_message: null,
+            },
+          },
+        };
+      });
+      await get().loadSttModels();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set((state) => ({
+        sttError: msg,
+        sttDownloadProgress: {
+          ...state.sttDownloadProgress,
+          [modelId]: {
+            ...(state.sttDownloadProgress[modelId] || {
+              model_id: modelId,
+              bytes_downloaded: 0,
+              total_bytes: 0,
+              percent: 0,
+              speed_bytes_per_sec: 0,
+              eta_seconds: 0,
+            }),
+            status: 'failed',
+            error_message: msg,
+          },
+        },
+      }));
+      throw err;
+    }
+  },
+
+  cancelSttDownload: async (modelId: string) => {
+    try {
+      await IpcClient.cancelSttDownload(modelId);
+      set((state) => ({
+        sttDownloadProgress: {
+          ...state.sttDownloadProgress,
+          [modelId]: {
+            ...(state.sttDownloadProgress[modelId] || {
+              model_id: modelId,
+              bytes_downloaded: 0,
+              total_bytes: 0,
+              percent: 0,
+              speed_bytes_per_sec: 0,
+              eta_seconds: 0,
+            }),
+            status: 'cancelled',
+          },
+        },
+      }));
+    } catch (err) {
+      console.error('Failed cancelling STT download:', err);
+    }
+  },
+
+  removeSttModel: async (modelId: string) => {
+    set({ sttError: null });
+    try {
+      await IpcClient.removeSttModel(modelId);
+      await get().loadSttModels();
+      await get().refreshSttStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ sttError: msg });
+      throw err;
+    }
+  },
+
+  updateSttLanguage: async (language: SttLanguage) => {
+    try {
+      const whisperLang =
+        language === 'english' ? 'en' : language === 'tamil' ? 'ta' : 'auto';
+      const cfg = await IpcClient.updateSttConfig({ language: whisperLang });
+      set((state) => ({
+        sttLanguage: cfg.language,
+        sttStatus: state.sttStatus ? { ...state.sttStatus, language: cfg.language } : null,
+      }));
+    } catch (err) {
+      console.error('Failed updating STT language:', err);
+    }
+  },
+
+  cancelSttTranscription: async () => {
+    try {
+      await IpcClient.cancelSttTranscription();
+      await get().refreshSttStatus();
+    } catch (err) {
+      console.error('Failed cancelling transcription:', err);
+    }
+  },
+
+  handleSttTelemetry: (event: SttTelemetryEvent) => {
+    set((state) => ({
+      sttStatus: event.status,
+      sttLanguage: event.status.language,
+      sttError: event.status.last_error || null,
+      lastTranscript: event.result ? event.result : state.lastTranscript,
+    }));
+  },
+
+  handleSttDownloadProgress: (progress: SttDownloadProgress) => {
+    set((state) => ({
+      sttDownloadProgress: {
+        ...state.sttDownloadProgress,
+        [progress.model_id]: progress,
+      },
+    }));
+  },
+
+  clearTranscript: () => set({ lastTranscript: null, sttError: null }),
+
+  initSttListeners: async () => {
+    if (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)) {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const unlistenTel = await listen<SttTelemetryEvent>('stt-telemetry', (event) => {
+          get().handleSttTelemetry(event.payload);
+        });
+        const unlistenDl = await listen<SttDownloadProgress>('stt-download-progress', (event) => {
+          get().handleSttDownloadProgress(event.payload);
+        });
+        return () => {
+          unlistenTel();
+          unlistenDl();
+        };
+      } catch (err) {
+        console.warn('Tauri STT listeners not available:', err);
       }
     }
     return undefined;

@@ -6,10 +6,13 @@ use nexora_core::{AppConfig, CoreEngine, HardwareWatchdog, SystemHealth};
 use nexora_modules::{ModuleRegistry, ModuleSummary};
 use nexora_security::{AuditLogger, Capability, CredentialVault, InputValidator, PermissionGuard};
 use nexora_storage::{ConversationSummary, NewMessage, StorageEngine};
-use nexora_voice::{AudioDeviceInfo, VoiceConfig, VoiceManager, VoiceStatus};
+use nexora_voice::{
+    AudioDeviceInfo, AudioUtterance, SttConfig, SttDownloadProgress, SttLanguage, SttManager,
+    SttModelMetadata, SttStatus, SttTranscriptionResult, VoiceConfig, VoiceManager, VoiceStatus,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Emitter, State};
 use tokio::sync::Mutex;
 
 #[derive(Serialize, Deserialize)]
@@ -35,6 +38,7 @@ pub struct AppState {
     pub permissions: Arc<PermissionGuard>,
     pub sidecar: Arc<SidecarProcessManager>,
     pub voice_manager: Arc<VoiceManager>,
+    pub stt_manager: Arc<SttManager>,
 }
 
 // ============================================================================
@@ -100,13 +104,20 @@ pub async fn save_app_config(
     state: State<'_, AppState>,
     config: AppConfig,
 ) -> Result<IpcResponse<()>, String> {
+    let mem_ceiling = config.memory_ceiling_mb;
     let mut engine = state.engine.lock().await;
     match engine.update_config(config) {
-        Ok(_) => Ok(IpcResponse {
-            success: true,
-            data: Some(()),
-            error: None,
-        }),
+        Ok(_) => {
+            state
+                .orchestrator
+                .resource_manager()
+                .set_memory_ceiling(mem_ceiling);
+            Ok(IpcResponse {
+                success: true,
+                data: Some(()),
+                error: None,
+            })
+        }
         Err(err) => Ok(IpcResponse {
             success: false,
             data: None,
@@ -1010,6 +1021,383 @@ pub async fn voice_update_config(
     Ok(IpcResponse {
         success: true,
         data: Some(config),
+        error: None,
+    })
+}
+
+// ============================================================================
+// Offline Speech-to-Text (STT) Commands (Phase 3.3)
+// ============================================================================
+
+fn check_stt_permissions<T>(state: &State<'_, AppState>) -> Result<(), IpcResponse<T>> {
+    if let Err(err) = state
+        .permissions
+        .check("nexora.desktop", Capability::VoiceAudioIo)
+    {
+        return Err(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "PERMISSION_DENIED".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+    if let Err(err) = state
+        .permissions
+        .check("nexora.desktop", Capability::AiInferenceLocal)
+    {
+        return Err(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "PERMISSION_DENIED".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stt_list_models(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<SttModelMetadata>>, String> {
+    let models = state.stt_manager.model_manager().list_models().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(models),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn stt_get_status(state: State<'_, AppState>) -> Result<IpcResponse<SttStatus>, String> {
+    let status = state.stt_manager.status().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(status),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn stt_load_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<IpcResponse<SttStatus>, String> {
+    if let Err(resp) = check_stt_permissions(&state) {
+        return Ok(resp);
+    }
+
+    match state.stt_manager.load_model(&model_id).await {
+        Ok(status) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "STT_MODEL_LOAD",
+                &model_id,
+                "SUCCESS",
+                &format!("{{\"threads\":{}}}", status.threads),
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(status),
+                error: None,
+            })
+        }
+        Err(err) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "STT_MODEL_LOAD",
+                &model_id,
+                "FAILURE",
+                &format!("{{\"error\":\"{}\"}}", err),
+            );
+            Ok(IpcResponse {
+                success: false,
+                data: None,
+                error: Some(IpcError {
+                    code: "STT_LOAD_ERROR".to_string(),
+                    message: err.to_string(),
+                    details: None,
+                }),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn stt_unload_model(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<SttStatus>, String> {
+    if let Err(resp) = check_stt_permissions(&state) {
+        return Ok(resp);
+    }
+
+    match state.stt_manager.unload_model().await {
+        Ok(status) => {
+            let _ = state
+                .audit
+                .record("DESKTOP_UI", "STT_MODEL_UNLOAD", "stt", "SUCCESS", "{}");
+            Ok(IpcResponse {
+                success: true,
+                data: Some(status),
+                error: None,
+            })
+        }
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "STT_UNLOAD_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn stt_download_model(
+    state: State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    model_id: String,
+) -> Result<IpcResponse<String>, String> {
+    if let Err(resp) = check_stt_permissions(&state) {
+        return Ok(resp);
+    }
+
+    let offline_only = {
+        let engine = state.engine.lock().await;
+        engine.config().offline_only_mode
+    };
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<SttDownloadProgress>(32);
+    let emit_handle = app_handle.clone();
+    tokio::spawn(async move {
+        while let Some(progress) = rx.recv().await {
+            let _ = emit_handle.emit("stt-download-progress", progress);
+        }
+    });
+
+    match state
+        .stt_manager
+        .model_manager()
+        .download_model(&model_id, offline_only, Some(tx))
+        .await
+    {
+        Ok(path) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "STT_MODEL_DOWNLOAD",
+                &model_id,
+                "SUCCESS",
+                "{}",
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(path.to_string_lossy().to_string()),
+                error: None,
+            })
+        }
+        Err(err) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "STT_MODEL_DOWNLOAD",
+                &model_id,
+                "FAILURE",
+                &format!("{{\"error\":\"{}\"}}", err),
+            );
+            Ok(IpcResponse {
+                success: false,
+                data: None,
+                error: Some(IpcError {
+                    code: "STT_DOWNLOAD_ERROR".to_string(),
+                    message: err.to_string(),
+                    details: None,
+                }),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn stt_cancel_download(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<IpcResponse<()>, String> {
+    match state
+        .stt_manager
+        .model_manager()
+        .cancel_download(&model_id)
+        .await
+    {
+        Ok(_) => Ok(IpcResponse {
+            success: true,
+            data: Some(()),
+            error: None,
+        }),
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "STT_DOWNLOAD_CANCEL_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn stt_get_download_progress(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<IpcResponse<Option<SttDownloadProgress>>, String> {
+    let progress = state
+        .stt_manager
+        .model_manager()
+        .get_download_progress(&model_id)
+        .await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(progress),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn stt_remove_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<IpcResponse<()>, String> {
+    if let Err(resp) = check_stt_permissions(&state) {
+        return Ok(resp);
+    }
+
+    let active_id = state
+        .stt_manager
+        .model_manager()
+        .get_active_model_id()
+        .await;
+    if active_id.as_deref() == Some(model_id.as_str()) {
+        let _ = state.stt_manager.unload_model().await;
+    }
+
+    match state
+        .stt_manager
+        .model_manager()
+        .remove_model(&model_id)
+        .await
+    {
+        Ok(_) => {
+            let _ =
+                state
+                    .audit
+                    .record("DESKTOP_UI", "STT_MODEL_REMOVE", &model_id, "SUCCESS", "{}");
+            Ok(IpcResponse {
+                success: true,
+                data: Some(()),
+                error: None,
+            })
+        }
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "STT_REMOVE_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn stt_update_config(
+    state: State<'_, AppState>,
+    language: Option<String>,
+    model_id: Option<String>,
+    suppress_non_speech: Option<bool>,
+    max_threads: Option<usize>,
+) -> Result<IpcResponse<SttConfig>, String> {
+    let lang = language.map(|l| SttLanguage::from_str_lossy(&l));
+    let cfg = state
+        .stt_manager
+        .update_config(lang, model_id, suppress_non_speech, max_threads)
+        .await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(cfg),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn stt_transcribe_last_utterance(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<SttTranscriptionResult>, String> {
+    if let Err(resp) = check_stt_permissions(&state) {
+        return Ok(resp);
+    }
+
+    let samples = match state.voice_manager.get_last_utterance().await {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            return Ok(IpcResponse {
+                success: false,
+                data: None,
+                error: Some(IpcError {
+                    code: "NO_UTTERANCE_AVAILABLE".to_string(),
+                    message: "No finalized speech segment available to transcribe.".to_string(),
+                    details: None,
+                }),
+            });
+        }
+    };
+
+    let utt = AudioUtterance::from_canonical_pcm(samples);
+    match state.stt_manager.transcribe_utterance(&utt).await {
+        Ok(res) => {
+            // Privacy guarantee: log only telemetry counts/timing, never raw transcript text
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "STT_TRANSCRIPTION",
+                &res.model_id,
+                "SUCCESS",
+                &format!(
+                    "{{\"duration_ms\":{},\"inference_ms\":{},\"is_local\":true}}",
+                    res.duration_ms, res.inference_ms
+                ),
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(res),
+                error: None,
+            })
+        }
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "STT_TRANSCRIBE_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn stt_cancel_transcription(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<bool>, String> {
+    let cancelled = state.stt_manager.cancel_transcription().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(cancelled),
         error: None,
     })
 }
