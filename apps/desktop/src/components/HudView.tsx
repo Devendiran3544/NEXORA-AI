@@ -17,6 +17,8 @@ import {
   Pause,
   Play,
   Square,
+  Zap,
+  RotateCcw,
 } from 'lucide-react';
 
 export const HudView: React.FC = () => {
@@ -55,6 +57,16 @@ export const HudView: React.FC = () => {
     clearTtsQueue,
     clearTtsError,
     initTtsListener,
+    conversationStatus,
+    conversationNotice,
+    interruptionBannerMs,
+    lastInterruptionText,
+    startConversation,
+    stopConversation,
+    refreshConversationStatus,
+    interruptConversation,
+    clearConversationError,
+    initConversationListener,
   } = useAppStore();
 
   const [input, setInput] = useState('');
@@ -65,9 +77,11 @@ export const HudView: React.FC = () => {
     loadSttModels();
     refreshTtsStatus();
     loadTtsVoices();
+    refreshConversationStatus();
     const cleanupVoice = initVoiceListener();
     const cleanupStt = initSttListeners();
     const cleanupTts = initTtsListener();
+    const cleanupConv = initConversationListener();
     return () => {
       cleanupVoice.then((unlisten) => {
         if (unlisten) unlisten();
@@ -78,6 +92,9 @@ export const HudView: React.FC = () => {
       cleanupTts.then((unlisten) => {
         if (unlisten) unlisten();
       });
+      cleanupConv.then((unlisten) => {
+        if (unlisten) unlisten();
+      });
     };
   }, [
     loadVoiceDevices,
@@ -85,9 +102,11 @@ export const HudView: React.FC = () => {
     loadSttModels,
     refreshTtsStatus,
     loadTtsVoices,
+    refreshConversationStatus,
     initVoiceListener,
     initSttListeners,
     initTtsListener,
+    initConversationListener,
   ]);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -99,15 +118,33 @@ export const HudView: React.FC = () => {
 
   const handleMicToggle = async () => {
     if (isVoiceActive) {
-      await stopVoice();
+      if (conversationStatus?.is_active) {
+        await stopConversation();
+      } else {
+        await stopVoice();
+      }
     } else {
       await startVoice();
+    }
+  };
+
+  const handleConversationToggle = async () => {
+    if (conversationStatus?.is_active) {
+      await stopConversation();
+    } else {
+      await startConversation();
     }
   };
 
   const isTranscribing = sttStatus?.state === 'transcribing';
   const isLoadingModel = sttStatus?.state === 'loading_model';
   const isSttReady = sttStatus?.state === 'ready' || isTranscribing;
+
+  const convState = conversationStatus?.state || 'idle';
+  const isConvInterrupted = convState === 'interrupted';
+  const isConvRecovering = convState === 'recovering';
+  const isConvProcessing = convState === 'processing_speech';
+  const isListeningResumed = Boolean(conversationStatus?.listening_resumed && convState === 'listening');
 
   const ttsState = ttsStatus?.state || 'idle';
   const isTtsSpeaking = ttsState === 'speaking' || ttsState === 'synthesizing';
@@ -123,19 +160,29 @@ export const HudView: React.FC = () => {
 
   const getVoiceStateLabel = () => {
     if (isThinking) return 'AI SYNTHESIZING ON RYZEN 3 3300U...';
+    if (isConvInterrupted) return 'USER INTERRUPTION DETECTED // CANCELLING TTS...';
+    if (isConvRecovering) return 'RECOVERING VOICE PIPELINE...';
+    if (isConvProcessing || isTranscribing) {
+      return 'SPEECH PROCESSING // WHISPER.CPP OFFLINE DECODE...';
+    }
     if (ttsState === 'synthesizing') {
       return `PREPARING OFFLINE VOICE (${ttsStatus?.active_voice_name || 'ONECORE'})...`;
     }
-    if (ttsState === 'speaking') {
-      return `SPEAKING OFFLINE (${ttsStatus?.active_voice_name || 'ONECORE'})...`;
+    if (ttsState === 'speaking' || convState === 'speaking') {
+      return `SPEAKING OFFLINE (${ttsStatus?.active_voice_name || 'ONECORE'}) // BARGE-IN ARMED`;
     }
     if (ttsState === 'paused') {
       return `PLAYBACK PAUSED (${ttsStatus?.active_voice_name || 'ONECORE'})`;
     }
     if (isLoadingModel) return 'LOADING OFFLINE WHISPER MODEL INTO RAM...';
-    if (isTranscribing) return 'TRANSCRIBING SPEECH LOCALLY (WHISPER.CPP)...';
-    if (isSpeechDetected) return 'SPEECH DETECTED // BUFFERING (16kHz MONO)...';
-    if (isVoiceActive) return 'LISTENING (RNNOISE + VAD ACTIVE)...';
+    if (isSpeechDetected) return 'SPEECH DETECTED // BUFFERING WITH 240ms PRE-ROLL...';
+    if (isListeningResumed) return 'LISTENING RESUMED // BARGE-IN READY';
+    if (convState === 'listening' || isVoiceActive) {
+      return 'LISTENING (RNNOISE + VAD + BARGE-IN MONITOR)...';
+    }
+    if (conversationNotice?.toLowerCase().includes('stopped') || conversationNotice?.toLowerCase().includes('cancelled')) {
+      return 'STOPPED / CANCELLED — READY';
+    }
     return 'AWAITING DIRECTIVE';
   };
 
@@ -187,6 +234,24 @@ export const HudView: React.FC = () => {
                     : ttsState.toUpperCase()}
                 </span>
                 <span>•</span>
+                <span
+                  className={
+                    isConvInterrupted
+                      ? 'text-amber-300 font-bold animate-pulse'
+                      : isConvRecovering
+                      ? 'text-orange-300 font-bold'
+                      : isConvProcessing
+                      ? 'text-amber-200 font-bold'
+                      : convState === 'speaking'
+                      ? 'text-indigo-300 font-bold'
+                      : convState === 'listening'
+                      ? 'text-emerald-300 font-bold'
+                      : 'text-slate-400'
+                  }
+                >
+                  CONV: {convState.toUpperCase().replace('_', ' ')}
+                </span>
+                <span>•</span>
                 <span className="flex items-center space-x-1 text-emerald-400">
                   <ShieldCheck className="w-3 h-3 inline" />
                   <span>LOCAL AUDIO ISOLATION</span>
@@ -217,6 +282,10 @@ export const HudView: React.FC = () => {
               className={`absolute inset-0 rounded-full border border-cyan-500/30 transition-all duration-300 ${
                 isThinking
                   ? 'animate-spin border-cyan-400'
+                  : isConvInterrupted
+                  ? 'scale-125 border-amber-400 animate-ping'
+                  : isConvRecovering
+                  ? 'scale-110 border-orange-400 animate-pulse'
                   : isTtsSpeaking
                   ? 'scale-120 border-indigo-400/90 animate-pulse'
                   : isSpeechDetected
@@ -228,12 +297,16 @@ export const HudView: React.FC = () => {
             />
             <div
               className={`absolute inset-2 rounded-full border border-dashed border-blue-400/40 ${
-                isThinking ? 'animate-reverse-spin' : ''
+                isThinking || isConvProcessing ? 'animate-reverse-spin' : ''
               }`}
             />
             <div
               className={`w-16 h-16 rounded-full bg-gradient-to-tr flex items-center justify-center shadow-lg transition-all duration-300 ${
-                isSpeechDetected
+                isConvInterrupted
+                  ? 'from-amber-400 to-orange-500 scale-125 shadow-amber-500/70 animate-pulse'
+                  : isConvRecovering
+                  ? 'from-orange-500 to-red-500 scale-110 shadow-orange-500/50 animate-pulse'
+                  : isSpeechDetected
                   ? 'from-emerald-400 to-teal-500 scale-125 shadow-emerald-500/60 animate-pulse'
                   : isTtsSpeaking
                   ? 'from-indigo-400 to-cyan-400 scale-110 shadow-indigo-500/60 animate-pulse'
@@ -291,6 +364,41 @@ export const HudView: React.FC = () => {
               </div>
             )}
 
+            {(conversationNotice || interruptionBannerMs !== null || isConvInterrupted || isConvRecovering) && (
+              <div
+                className={`mt-2 w-full max-w-xl px-3 py-1.5 rounded-lg border text-[11px] font-mono flex items-center justify-between gap-2 ${
+                  isConvInterrupted || interruptionBannerMs !== null
+                    ? 'bg-amber-950/60 border-amber-400/50 text-amber-200'
+                    : isConvRecovering
+                    ? 'bg-orange-950/60 border-orange-400/50 text-orange-200'
+                    : isListeningResumed
+                    ? 'bg-emerald-950/50 border-emerald-400/40 text-emerald-200'
+                    : 'bg-slate-900/70 border-cyan-500/30 text-cyan-200'
+                }`}
+              >
+                <div className="flex items-center space-x-2 min-w-0">
+                  {isConvRecovering ? (
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <Zap className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {conversationNotice || 'Barge-in status updated'}
+                    {interruptionBannerMs !== null && ` • ${interruptionBannerMs}ms cancel`}
+                    {lastInterruptionText ? ` • "${lastInterruptionText}"` : ''}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => clearConversationError()}
+                  className="text-xs opacity-75 hover:opacity-100 shrink-0"
+                  title="Dismiss conversation notice"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
             {ttsError && (
               <div className="mt-2 px-3 py-1.5 rounded-lg bg-red-950/60 border border-red-500/40 text-red-300 text-[11px] font-mono flex items-center space-x-2 max-w-xl">
                 <VolumeX className="w-3.5 h-3.5 shrink-0" />
@@ -337,6 +445,17 @@ export const HudView: React.FC = () => {
                         <span>PAUSE</span>
                       </button>
                     )
+                  )}
+                  {isTtsSpeaking && (
+                    <button
+                      type="button"
+                      onClick={() => interruptConversation()}
+                      className="px-2 py-0.5 rounded bg-amber-500/25 border border-amber-400/50 text-amber-200 hover:bg-amber-500/35 flex items-center space-x-1"
+                      title="Interrupt active speech and resume listening"
+                    >
+                      <Zap className="w-3 h-3" />
+                      <span>BARGE-IN</span>
+                    </button>
                   )}
                   <button
                     type="button"
@@ -472,6 +591,26 @@ export const HudView: React.FC = () => {
 
         {/* HUD Command Console Input */}
         <form onSubmit={handleSubmit} className="pt-3 border-t border-cyan-500/20 flex items-center space-x-2">
+          <button
+            type="button"
+            onClick={handleConversationToggle}
+            className={`p-2.5 rounded-xl border transition-all flex items-center space-x-1.5 ${
+              conversationStatus?.is_active
+                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 shadow-sm shadow-emerald-500/20'
+                : 'bg-indigo-950/40 border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/20'
+            }`}
+            title={
+              conversationStatus?.is_active
+                ? 'Stop Continuous Listening & Barge-In Session'
+                : 'Start Voice Conversation Mode (Continuous Listening + Barge-In Interruption)'
+            }
+          >
+            <Zap className="w-4 h-4" />
+            <span className="text-[10px] font-mono uppercase">
+              {conversationStatus?.is_active ? 'CONV ON' : 'BARGE-IN'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={handleMicToggle}

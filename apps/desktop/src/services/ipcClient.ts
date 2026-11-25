@@ -1,7 +1,9 @@
 import {
   AppConfig,
   AudioDeviceInfo,
+  BargeInEnvironmentMode,
   ChatMessage,
+  ConversationStatus,
   ConversationSummary,
   CredentialStatus,
   IpcResponse,
@@ -316,6 +318,44 @@ export class IpcClient {
       rate: opts.rate ?? null,
       volume: opts.volume ?? null,
     });
+  }
+
+  // --- Voice Conversation & Barge-In Infrastructure (Phase 3.5) ---
+
+  public static async startConversation(deviceName?: string): Promise<ConversationStatus> {
+    return this.invoke<ConversationStatus>('conversation_start', {
+      deviceName: deviceName || null,
+    });
+  }
+
+  public static async stopConversation(): Promise<ConversationStatus> {
+    return this.invoke<ConversationStatus>('conversation_stop');
+  }
+
+  public static async getConversationStatus(): Promise<ConversationStatus> {
+    return this.invoke<ConversationStatus>('conversation_get_status');
+  }
+
+  public static async interruptConversation(): Promise<ConversationStatus> {
+    return this.invoke<ConversationStatus>('conversation_interrupt');
+  }
+
+  public static async updateBargeInConfig(opts: {
+    enabled?: boolean;
+    sensitivity?: number;
+    environmentMode?: BargeInEnvironmentMode;
+    echoTailSuppressionMs?: number;
+  }): Promise<ConversationStatus> {
+    return this.invoke<ConversationStatus>('conversation_update_barge_in_config', {
+      enabled: opts.enabled ?? null,
+      sensitivity: opts.sensitivity ?? null,
+      environmentMode: opts.environmentMode ?? null,
+      echoTailSuppressionMs: opts.echoTailSuppressionMs ?? null,
+    });
+  }
+
+  public static async clearConversationError(): Promise<ConversationStatus> {
+    return this.invoke<ConversationStatus>('conversation_clear_error');
   }
 
   // --- Dev Fallback Simulation ---
@@ -890,6 +930,88 @@ export class IpcClient {
           volume,
         } as unknown as T;
       }
+
+      case 'conversation_start':
+        return {
+          state: 'listening',
+          is_active: true,
+          audio_state: 'listening',
+          tts_state: 'idle',
+          stt_state: 'ready',
+          barge_in_enabled: true,
+          barge_in_sensitivity: 0.55,
+          environment_mode: 'headset',
+          interruption_count: 0,
+          false_trigger_suppressed_count: 0,
+          last_interruption_latency_ms: null,
+          last_interruption_text: null,
+          last_transcript: null,
+          last_error: null,
+          listening_resumed: true,
+          stt_timeout_ms: 20000,
+        } as unknown as T;
+
+      case 'conversation_stop':
+      case 'conversation_get_status':
+      case 'conversation_clear_error':
+        return {
+          state: 'idle',
+          is_active: false,
+          audio_state: 'idle',
+          tts_state: 'idle',
+          stt_state: 'ready',
+          barge_in_enabled: true,
+          barge_in_sensitivity: 0.55,
+          environment_mode: 'headset',
+          interruption_count: 0,
+          false_trigger_suppressed_count: 0,
+          last_interruption_latency_ms: null,
+          last_interruption_text: null,
+          last_transcript: null,
+          last_error: null,
+          listening_resumed: false,
+          stt_timeout_ms: 20000,
+        } as unknown as T;
+
+      case 'conversation_interrupt':
+        return {
+          state: 'listening',
+          is_active: true,
+          audio_state: 'listening',
+          tts_state: 'idle',
+          stt_state: 'ready',
+          barge_in_enabled: true,
+          barge_in_sensitivity: 0.55,
+          environment_mode: 'headset',
+          interruption_count: 1,
+          false_trigger_suppressed_count: 0,
+          last_interruption_latency_ms: 42,
+          last_interruption_text: null,
+          last_transcript: null,
+          last_error: null,
+          listening_resumed: true,
+          stt_timeout_ms: 20000,
+        } as unknown as T;
+
+      case 'conversation_update_barge_in_config':
+        return {
+          state: 'idle',
+          is_active: false,
+          audio_state: 'idle',
+          tts_state: 'idle',
+          stt_state: 'ready',
+          barge_in_enabled: args?.enabled !== null && args?.enabled !== undefined ? Boolean(args.enabled) : true,
+          barge_in_sensitivity: Math.max(0, Math.min(1, Number(args?.sensitivity ?? 0.55))),
+          environment_mode: (args?.environmentMode === 'speaker' ? 'speaker' : 'headset') as BargeInEnvironmentMode,
+          interruption_count: 0,
+          false_trigger_suppressed_count: 0,
+          last_interruption_latency_ms: null,
+          last_interruption_text: null,
+          last_transcript: null,
+          last_error: null,
+          listening_resumed: false,
+          stt_timeout_ms: 20000,
+        } as unknown as T;
 
       default:
         return {} as T;

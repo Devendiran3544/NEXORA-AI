@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use nexora_ai::ResourceManager;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::net::TcpListener;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -126,10 +126,19 @@ pub struct AudioUtterance {
     pub sample_rate: u32,
     pub channels: u16,
     pub duration_ms: u64,
+    pub is_interruption: bool,
 }
 
 impl AudioUtterance {
     pub fn from_canonical_pcm(samples_i16: Vec<i16>) -> Self {
+        Self::from_pcm_with_origin(samples_i16, false)
+    }
+
+    pub fn from_interruption_pcm(samples_i16: Vec<i16>) -> Self {
+        Self::from_pcm_with_origin(samples_i16, true)
+    }
+
+    pub fn from_pcm_with_origin(samples_i16: Vec<i16>, is_interruption: bool) -> Self {
         let duration_ms = ((samples_i16.len() as f64 / 16_000.0) * 1000.0).round() as u64;
         Self {
             utterance_id: format!("utt-{}", uuid::Uuid::new_v4().simple()),
@@ -137,6 +146,7 @@ impl AudioUtterance {
             sample_rate: 16_000,
             channels: 1,
             duration_ms,
+            is_interruption,
         }
     }
 }
@@ -391,15 +401,29 @@ impl WhisperServerBackend {
     }
 
     fn allocate_loopback_port() -> VoiceResult<u16> {
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
-            VoiceError::SttEngineError(format!("Failed binding ephemeral loopback port: {}", e))
-        })?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| VoiceError::SttEngineError(format!("Port lookup failed: {}", e)))?
-            .port();
-        drop(listener);
-        Ok(port)
+        let base: u16 = 19_200 + ((std::process::id() as u16) % 4_000);
+        for offset in 0..64u16 {
+            let candidate = base.saturating_add(offset);
+            let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), candidate);
+            match TcpStream::connect_timeout(&addr, Duration::from_millis(25)) {
+                Ok(_occupied) => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(candidate);
+                }
+                Err(e) => {
+                    warn!("Loopback port probe on {} returned: {}", candidate, e);
+                    return Ok(candidate);
+                }
+            }
+        }
+        Err(VoiceError::SttEngineError(
+            "No free loopback port available for local whisper-server.exe".to_string(),
+        ))
     }
 }
 

@@ -2,8 +2,11 @@ import { create } from 'zustand';
 import {
   AppConfig,
   AudioDeviceInfo,
+  BargeInEnvironmentMode,
   ChatMessage,
+  ConversationStatus,
   ConversationSummary,
+  ConversationTelemetryEvent,
   ModelMetadata,
   ModuleSummary,
   ProviderHealth,
@@ -141,6 +144,25 @@ interface AppStoreState {
   clearTtsError: () => void;
   handleTtsTelemetry: (event: TtsTelemetryEvent) => void;
   initTtsListener: () => Promise<(() => void) | undefined>;
+
+  // Voice Conversation & Barge-In Subsystem (Phase 3.5)
+  conversationStatus: ConversationStatus | null;
+  conversationNotice: string | null;
+  interruptionBannerMs: number | null;
+  lastInterruptionText: string | null;
+  startConversation: (deviceName?: string) => Promise<void>;
+  stopConversation: () => Promise<void>;
+  refreshConversationStatus: () => Promise<void>;
+  interruptConversation: () => Promise<void>;
+  updateBargeInConfig: (opts: {
+    enabled?: boolean;
+    sensitivity?: number;
+    environmentMode?: BargeInEnvironmentMode;
+    echoTailSuppressionMs?: number;
+  }) => Promise<void>;
+  clearConversationError: () => Promise<void>;
+  handleConversationTelemetry: (event: ConversationTelemetryEvent) => void;
+  initConversationListener: () => Promise<(() => void) | undefined>;
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -562,6 +584,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   ttsSpeakingProgress: 0,
   ttsError: null,
 
+  conversationStatus: null,
+  conversationNotice: null,
+  interruptionBannerMs: null,
+  lastInterruptionText: null,
+
   loadSttModels: async () => {
     try {
       const sttModels = await IpcClient.listSttModels();
@@ -934,6 +961,152 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return unlisten;
       } catch (err) {
         console.warn('Tauri TTS listener not available:', err);
+      }
+    }
+    return undefined;
+  },
+
+  startConversation: async (deviceName?: string) => {
+    try {
+      const conversationStatus = await IpcClient.startConversation(deviceName);
+      set({
+        conversationStatus,
+        isVoiceActive: conversationStatus.is_active,
+        conversationNotice: 'Listening with Barge-In armed',
+        interruptionBannerMs: null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ conversationNotice: msg });
+      throw err;
+    }
+  },
+
+  stopConversation: async () => {
+    try {
+      const conversationStatus = await IpcClient.stopConversation();
+      set({
+        conversationStatus,
+        isVoiceActive: false,
+        isSpeechDetected: false,
+        conversationNotice: 'Voice conversation stopped / cancelled',
+        ttsSpeakingProgress: 0,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ conversationNotice: msg });
+    }
+  },
+
+  refreshConversationStatus: async () => {
+    try {
+      const conversationStatus = await IpcClient.getConversationStatus();
+      set({
+        conversationStatus,
+        isVoiceActive: conversationStatus.is_active || conversationStatus.audio_state === 'listening' || conversationStatus.audio_state === 'speech_detected',
+        lastInterruptionText: conversationStatus.last_interruption_text || null,
+      });
+    } catch (err) {
+      console.error('Failed fetching conversation status:', err);
+    }
+  },
+
+  interruptConversation: async () => {
+    try {
+      const conversationStatus = await IpcClient.interruptConversation();
+      set({
+        conversationStatus,
+        interruptionBannerMs: conversationStatus.last_interruption_latency_ms ?? 0,
+        conversationNotice: 'User interruption detected — TTS stopped',
+        ttsSpeakingProgress: 0,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ conversationNotice: msg });
+    }
+  },
+
+  updateBargeInConfig: async (opts) => {
+    try {
+      const conversationStatus = await IpcClient.updateBargeInConfig(opts);
+      set({ conversationStatus });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ conversationNotice: msg });
+    }
+  },
+
+  clearConversationError: async () => {
+    try {
+      const conversationStatus = await IpcClient.clearConversationError();
+      set({ conversationStatus, conversationNotice: null });
+    } catch (err) {
+      console.error('Failed clearing conversation error:', err);
+    }
+  },
+
+  handleConversationTelemetry: (event: ConversationTelemetryEvent) => {
+    switch (event.type) {
+      case 'state_changed':
+        set((state) => ({
+          conversationStatus: event.status,
+          isVoiceActive:
+            event.status.is_active ||
+            event.status.audio_state === 'listening' ||
+            event.status.audio_state === 'speech_detected',
+          conversationNotice: event.reason,
+          lastInterruptionText:
+            event.status.last_interruption_text ?? state.lastInterruptionText,
+        }));
+        break;
+      case 'interruption_detected':
+        set({
+          conversationStatus: event.status,
+          interruptionBannerMs: event.tts_cancel_latency_ms,
+          conversationNotice: `User interruption detected (TTS cancelled in ${event.tts_cancel_latency_ms}ms)`,
+          ttsSpeakingProgress: 0,
+        });
+        break;
+      case 'speech_processed':
+        set({
+          conversationStatus: event.status,
+          lastTranscript: event.result,
+          lastInterruptionText: event.was_interruption
+            ? event.result.text
+            : event.status.last_interruption_text ?? null,
+          conversationNotice: event.was_interruption
+            ? 'Interrupted speech transcribed — Listening resumed'
+            : 'Speech transcribed — Listening resumed',
+        });
+        break;
+      case 'recovered':
+        set({
+          conversationStatus: event.status,
+          conversationNotice: event.message,
+        });
+        break;
+      case 'error':
+        set({
+          conversationStatus: event.status,
+          conversationNotice: event.message,
+        });
+        break;
+    }
+  },
+
+  initConversationListener: async () => {
+    if (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)) {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const unlisten = await listen<ConversationTelemetryEvent>(
+          'conversation-telemetry',
+          (event) => {
+            get().handleConversationTelemetry(event.payload);
+          }
+        );
+        return unlisten;
+      } catch (err) {
+        console.warn('Tauri conversation listener not available:', err);
       }
     }
     return undefined;

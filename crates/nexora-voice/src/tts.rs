@@ -1,5 +1,7 @@
 use crate::error::{VoiceError, VoiceResult};
-use crate::tts_playback::{CpalPlaybackSink, PlaybackControl, TtsPlaybackSink};
+use crate::tts_playback::{
+    CpalPlaybackSink, PlaybackControl, PlaybackReferenceState, TtsPlaybackSink,
+};
 use async_trait::async_trait;
 use nexora_ai::ResourceManager;
 use serde::{Deserialize, Serialize};
@@ -770,6 +772,8 @@ pub struct TtsManager {
     shutdown_flag: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     telemetry_tx: broadcast::Sender<TtsTelemetryEvent>,
+    playback_reference: Arc<PlaybackReferenceState>,
+    playback_idle_notify: Arc<Notify>,
 }
 
 impl TtsManager {
@@ -804,7 +808,13 @@ impl TtsManager {
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
             telemetry_tx,
+            playback_reference: Arc::new(PlaybackReferenceState::new()),
+            playback_idle_notify: Arc::new(Notify::new()),
         }
+    }
+
+    pub fn playback_reference(&self) -> Arc<PlaybackReferenceState> {
+        self.playback_reference.clone()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TtsTelemetryEvent> {
@@ -848,7 +858,14 @@ impl TtsManager {
     }
 
     pub async fn get_status(&self) -> TtsStatus {
-        let device = self.playback.probe_output_device().await;
+        let need_probe = self.runtime.lock().await.playback_device_name.is_none();
+        if need_probe {
+            let device = self.playback.probe_output_device().await;
+            let mut rt = self.runtime.lock().await;
+            rt.playback_device_name = Some(device.name);
+            rt.output_available = device.is_available;
+        }
+
         let voices = {
             let cache = self.cached_voices.read().await;
             if cache.is_empty() {
@@ -865,9 +882,7 @@ impl TtsManager {
             }
         };
 
-        let mut rt = self.runtime.lock().await;
-        rt.playback_device_name = Some(device.name);
-        rt.output_available = device.is_available;
+        let rt = self.runtime.lock().await;
         let cfg = self.config.read().await.clone();
         let ctrl = self.active_control.read().await.clone();
 
@@ -1135,13 +1150,22 @@ impl TtsManager {
         self.worker_notify.notify_one();
         self.emit_status_snapshot().await;
 
-        // Wait briefly for any active CPAL playback thread to release hardware cleanly.
-        for _ in 0..20 {
+        // Wait cleanly via Notify (bounded 150ms) for active playback control release.
+        let wait_deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        loop {
+            let notified = self.playback_idle_notify.notified();
             if self.active_control.read().await.is_none() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            let remaining = wait_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            if tokio::time::timeout(remaining, notified).await.is_err() {
+                break;
+            }
         }
+        self.playback_reference.mark_inactive();
 
         info!("Offline TTS stopped (cleared_queued={})", cleared);
         Ok(())
@@ -1297,7 +1321,11 @@ impl TtsManager {
             }
 
             // Step 2: Transition to Speaking and stream through CPAL hardware sink
-            let control = Arc::new(PlaybackControl::new(audio.samples.len().max(1)));
+            let control = Arc::new(PlaybackControl::with_reference(
+                audio.samples.len().max(1),
+                self.playback_reference.clone(),
+            ));
+            self.playback_reference.mark_active(-20.0);
             {
                 let mut ctrl_w = self.active_control.write().await;
                 *ctrl_w = Some(control.clone());
@@ -1310,17 +1338,22 @@ impl TtsManager {
             }
             self.emit_status_snapshot().await;
 
-            // Spawn smooth progress telemetry task tied strictly to `progress_stop`
+            // Spawn smooth progress telemetry task tied strictly to `progress_stop` + Notify wakeup
             let progress_stop = Arc::new(AtomicBool::new(false));
+            let progress_notify = Arc::new(Notify::new());
             let progress_task = {
                 let tx = self.telemetry_tx.clone();
                 let ctrl_p = control.clone();
                 let rt_p = self.runtime.clone();
                 let uid = item.utterance_id.clone();
                 let stop_p = progress_stop.clone();
+                let notify_p = progress_notify.clone();
                 tokio::spawn(async move {
                     while !stop_p.load(Ordering::SeqCst) && !ctrl_p.is_stopped() {
-                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        tokio::select! {
+                            _ = notify_p.notified() => break,
+                            _ = tokio::time::sleep(Duration::from_millis(120)) => {}
+                        }
                         if stop_p.load(Ordering::SeqCst) || ctrl_p.is_stopped() {
                             break;
                         }
@@ -1348,6 +1381,7 @@ impl TtsManager {
                 .await;
 
             progress_stop.store(true, Ordering::SeqCst);
+            progress_notify.notify_waiters();
             let _ = progress_task.await;
             audio.samples.zeroize();
 
@@ -1355,6 +1389,7 @@ impl TtsManager {
                 let mut ctrl_w = self.active_control.write().await;
                 *ctrl_w = None;
             }
+            self.playback_reference.mark_inactive();
 
             match play_res {
                 Ok(()) => {
@@ -1385,6 +1420,9 @@ impl TtsManager {
                     let mut rt = self.runtime.lock().await;
                     rt.active_utterance_id = None;
                     rt.active_voice = None;
+                    if matches!(e, VoiceError::TtsAudioOutputUnavailable(_)) {
+                        rt.output_available = false;
+                    }
                     rt.state = TtsState::Error;
                     rt.last_error = Some(msg.clone());
                     let cfg = self.config.read().await.clone();
@@ -1395,11 +1433,13 @@ impl TtsManager {
                         message: msg,
                         status,
                     });
+                    self.playback_idle_notify.notify_waiters();
                     continue;
                 }
             }
 
             self.emit_status_snapshot().await;
+            self.playback_idle_notify.notify_waiters();
         }
     }
 }

@@ -451,3 +451,50 @@ export type TtsTelemetryEvent =
       synthesis_ms: number;
     }
   | { type: 'error'; message: string; status: TtsStatus };
+
+// --- 11. Barge-In & Voice Conversation Subsystem (Phase 3.5) ---
+export type ConversationState =
+  | 'idle'
+  | 'listening'
+  | 'processing_speech'
+  | 'speaking'
+  | 'interrupted'
+  | 'recovering';
+
+export type BargeInEnvironmentMode = 'headset' | 'speaker';
+
+export interface ConversationStatus {
+  state: ConversationState;
+  is_active: boolean;
+  audio_state: AudioState;
+  tts_state: TtsState;
+  stt_state: SttState;
+  barge_in_enabled: boolean;
+  barge_in_sensitivity: number;
+  environment_mode: BargeInEnvironmentMode;
+  interruption_count: number;
+  false_trigger_suppressed_count: number;
+  last_interruption_latency_ms?: number | null;
+  last_interruption_text?: string | null;
+  last_transcript?: SttTranscriptionResult | null;
+  last_error?: string | null;
+  listening_resumed: boolean;
+  stt_timeout_ms: number;
+}
+
+export type ConversationTelemetryEvent =
+  | { type: 'state_changed'; status: ConversationStatus; reason: string }
+  | {
+      type: 'interruption_detected';
+      tts_cancel_latency_ms: number;
+      confidence: number;
+      status: ConversationStatus;
+    }
+  | {
+      type: 'speech_processed';
+      result: SttTranscriptionResult;
+      was_interruption: boolean;
+      status: ConversationStatus;
+    }
+  | { type: 'recovered'; message: string; status: ConversationStatus }
+  | { type: 'error'; message: string; status: ConversationStatus };

@@ -1,5 +1,7 @@
 pub mod audio_wav;
+pub mod barge_in;
 pub mod capture;
+pub mod conversation;
 pub mod denoiser;
 pub mod error;
 pub mod format;
@@ -15,7 +17,14 @@ pub use audio_wav::{
     build_whisper_multipart_body, encode_f32_canonical_wav_in_memory, encode_pcm16_wav_in_memory,
     WAV_HEADER_BYTES,
 };
+pub use barge_in::{
+    BargeInConfig, BargeInDetector, BargeInEnvironmentMode, BargeInEvent, BargeInFrameDecision,
+};
 pub use capture::{AudioDeviceInfo, AudioDeviceManager};
+pub use conversation::{
+    ConversationManager, ConversationState, ConversationStateMachine, ConversationStatus,
+    ConversationTelemetryEvent, DEFAULT_CONVERSATION_STT_TIMEOUT_MS,
+};
 pub use denoiser::AudioDenoiser;
 pub use error::{VoiceError, VoiceResult};
 pub use format::{
@@ -23,7 +32,8 @@ pub use format::{
     CANONICAL_CHANNELS, CANONICAL_SAMPLE_RATE,
 };
 pub use manager::{
-    VoiceConfig, VoiceManager, VoiceStatus, VoiceTelemetryEvent, MAX_UTTERANCE_SAMPLES,
+    VoiceConfig, VoiceFramePipeline, VoiceManager, VoiceStatus, VoiceTelemetryEvent,
+    MAX_UTTERANCE_SAMPLES, PRE_ROLL_FRAMES,
 };
 pub use state::{AudioState, AudioStateMachine};
 pub use stt::{
@@ -42,6 +52,6 @@ pub use tts::{
 };
 pub use tts_playback::{
     prepare_mono_playback_samples, AudioOutputDeviceInfo, CpalPlaybackSink, PlaybackControl,
-    TtsPlaybackSink, MAX_PLAYBACK_FRAMES,
+    PlaybackReferenceSnapshot, PlaybackReferenceState, TtsPlaybackSink, MAX_PLAYBACK_FRAMES,
 };
 pub use vad::{VadConfig, VadDecision, VoiceActivityDetector, VAD_FRAME_SIZE};

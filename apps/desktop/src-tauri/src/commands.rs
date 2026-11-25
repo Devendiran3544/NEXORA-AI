@@ -7,10 +7,10 @@ use nexora_modules::{ModuleRegistry, ModuleSummary};
 use nexora_security::{AuditLogger, Capability, CredentialVault, InputValidator, PermissionGuard};
 use nexora_storage::{ConversationSummary, NewMessage, StorageEngine};
 use nexora_voice::{
-    AudioDeviceInfo, AudioUtterance, SttConfig, SttDownloadProgress, SttLanguage, SttManager,
-    SttModelMetadata, SttStatus, SttTranscriptionResult, TtsConfig, TtsLanguage, TtsManager,
-    TtsSpeakAccepted, TtsSpeakRequest, TtsStatus, TtsVoiceInfo, VoiceConfig, VoiceManager,
-    VoiceStatus,
+    AudioDeviceInfo, AudioUtterance, BargeInConfig, BargeInEnvironmentMode, ConversationManager,
+    ConversationStatus, SttConfig, SttDownloadProgress, SttLanguage, SttManager, SttModelMetadata,
+    SttStatus, SttTranscriptionResult, TtsConfig, TtsLanguage, TtsManager, TtsSpeakAccepted,
+    TtsSpeakRequest, TtsStatus, TtsVoiceInfo, VoiceConfig, VoiceManager, VoiceStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -42,6 +42,7 @@ pub struct AppState {
     pub voice_manager: Arc<VoiceManager>,
     pub stt_manager: Arc<SttManager>,
     pub tts_manager: Arc<TtsManager>,
+    pub conversation_manager: Arc<ConversationManager>,
 }
 
 // ============================================================================
@@ -1483,7 +1484,7 @@ pub async fn tts_speak(
         interrupt: interrupt.unwrap_or(false),
     };
 
-    match state.tts_manager.speak(req).await {
+    match state.conversation_manager.speak(req).await {
         Ok(accepted) => {
             // Privacy guarantee: record only non-sensitive metadata (char count, resolved voice, language)
             let _ = state.audit.record(
@@ -1684,4 +1685,182 @@ pub async fn tts_update_config(
             }),
         }),
     }
+}
+
+// ============================================================================
+// Voice Conversation & Barge-In Commands (Phase 3.5)
+// ============================================================================
+
+#[tauri::command]
+pub async fn conversation_start(
+    state: State<'_, AppState>,
+    device_name: Option<String>,
+) -> Result<IpcResponse<ConversationStatus>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    match state
+        .conversation_manager
+        .start_conversation(device_name)
+        .await
+    {
+        Ok(status) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "CONVERSATION_START",
+                "voice_conversation",
+                "SUCCESS",
+                "{}",
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(status),
+                error: None,
+            })
+        }
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "CONVERSATION_START_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn conversation_stop(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<ConversationStatus>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    match state.conversation_manager.stop_conversation().await {
+        Ok(status) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "CONVERSATION_STOP",
+                "voice_conversation",
+                "SUCCESS",
+                "{}",
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(status),
+                error: None,
+            })
+        }
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "CONVERSATION_STOP_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn conversation_get_status(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<ConversationStatus>, String> {
+    let status = state.conversation_manager.status().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(status),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn conversation_interrupt(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<ConversationStatus>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    match state.conversation_manager.interrupt_now().await {
+        Ok(status) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "CONVERSATION_INTERRUPT",
+                "voice_conversation",
+                "SUCCESS",
+                &format!(
+                    "{{\"cancel_ms\":{}}}",
+                    status.last_interruption_latency_ms.unwrap_or(0)
+                ),
+            );
+            Ok(IpcResponse {
+                success: true,
+                data: Some(status),
+                error: None,
+            })
+        }
+        Err(err) => Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(IpcError {
+                code: "CONVERSATION_INTERRUPT_ERROR".to_string(),
+                message: err.to_string(),
+                details: None,
+            }),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn conversation_update_barge_in_config(
+    state: State<'_, AppState>,
+    enabled: Option<bool>,
+    sensitivity: Option<f32>,
+    environment_mode: Option<String>,
+    echo_tail_suppression_ms: Option<u64>,
+) -> Result<IpcResponse<ConversationStatus>, String> {
+    if let Err(resp) = check_tts_permissions(&state) {
+        return Ok(resp);
+    }
+
+    let mut cfg: BargeInConfig = state.voice_manager.barge_in_config();
+    if let Some(en) = enabled {
+        cfg.enabled = en;
+    }
+    if let Some(s) = sensitivity {
+        cfg.sensitivity = s;
+    }
+    if let Some(mode) = environment_mode {
+        cfg.environment_mode = match mode.trim().to_lowercase().as_str() {
+            "speaker" => BargeInEnvironmentMode::Speaker,
+            _ => BargeInEnvironmentMode::Headset,
+        };
+    }
+    if let Some(tail) = echo_tail_suppression_ms {
+        cfg.echo_tail_suppression_ms = tail;
+    }
+
+    let status = state.conversation_manager.update_barge_in_config(cfg).await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(status),
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn conversation_clear_error(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<ConversationStatus>, String> {
+    let status = state.conversation_manager.clear_error().await;
+    Ok(IpcResponse {
+        success: true,
+        data: Some(status),
+        error: None,
+    })
 }

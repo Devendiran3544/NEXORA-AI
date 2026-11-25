@@ -87,6 +87,15 @@ pub enum VoiceError {
 
     #[error("TTS speech playback was cancelled")]
     TtsCancelled,
+
+    #[error("Invalid conversation state transition from {from} to {to}")]
+    InvalidConversationTransition { from: String, to: String },
+
+    #[error("Voice conversation error: {0}")]
+    ConversationError(String),
+
+    #[error("Offline STT transcription timed out after {0} ms")]
+    SttTimeout(u64),
 }
 
 pub type VoiceResult<T> = Result<T, VoiceError>;

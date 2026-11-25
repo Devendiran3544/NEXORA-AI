@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { IpcClient } from '../services/ipcClient';
-import { RoutingMode, SttLanguage, SttModelMetadata, TtsLanguage } from '@nexora/shared-types';
+import {
+  BargeInEnvironmentMode,
+  RoutingMode,
+  SttLanguage,
+  SttModelMetadata,
+  TtsLanguage,
+} from '@nexora/shared-types';
 import {
   KeyRound,
   Cpu,
@@ -27,6 +33,7 @@ import {
   Volume2,
   VolumeX,
   Pause,
+  Zap,
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
@@ -72,6 +79,10 @@ export const SettingsView: React.FC = () => {
     resumeSpeech,
     clearTtsError,
     initTtsListener,
+    conversationStatus,
+    refreshConversationStatus,
+    updateBargeInConfig,
+    initConversationListener,
   } = useAppStore();
 
   const [provider, setProvider] = useState<'openai' | 'anthropic' | 'gemini'>('openai');
@@ -89,13 +100,18 @@ export const SettingsView: React.FC = () => {
     refreshSttStatus();
     loadTtsVoices();
     refreshTtsStatus();
+    refreshConversationStatus();
     const cleanupStt = initSttListeners();
     const cleanupTts = initTtsListener();
+    const cleanupConv = initConversationListener();
     return () => {
       cleanupStt.then((unlisten) => {
         if (unlisten) unlisten();
       });
       cleanupTts.then((unlisten) => {
+        if (unlisten) unlisten();
+      });
+      cleanupConv.then((unlisten) => {
         if (unlisten) unlisten();
       });
     };
@@ -106,8 +122,10 @@ export const SettingsView: React.FC = () => {
     refreshSttStatus,
     loadTtsVoices,
     refreshTtsStatus,
+    refreshConversationStatus,
     initSttListeners,
     initTtsListener,
+    initConversationListener,
   ]);
 
   if (!config) {
@@ -946,6 +964,111 @@ export const SettingsView: React.FC = () => {
 
         <p className="text-[11px] text-fluent-muted leading-relaxed">
           Honest limitation: English voices (`David`, `Zira`, `Mark`, `Ravi`, `Heera`) silently skip Tamil Unicode script, so Auto mode automatically routes Tamil script to `Microsoft Valluvar (ta-IN)`. Mixed Tanglish uses `Valluvar`, whose Latin-word pronunciation has a noticeable Indian-Tamil accent compared to dedicated neural models.
+        </p>
+      </div>
+
+      {/* Barge-In & Voice Conversation Controls (Phase 3.5) */}
+      <div className="acrylic-card rounded-2xl p-6 border border-white/10 space-y-5">
+        <div className="flex items-center justify-between border-b border-white/5 pb-3">
+          <div className="flex items-center space-x-3 text-slate-100 font-semibold text-sm">
+            <Zap className="w-4 h-4 text-amber-400" />
+            <span>Barge-In &amp; Voice Conversation Control</span>
+          </div>
+          <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full border uppercase bg-amber-500/10 text-amber-300 border-amber-500/30">
+            {conversationStatus ? conversationStatus.state.replace('_', ' ') : 'IDLE'}
+          </span>
+        </div>
+
+        <p className="text-xs text-slate-300 leading-relaxed">
+          Monitors microphone audio during active TTS playback using RNNoise, VAD, impulse/click filtering, and playback-reference envelope gating so genuine human interruptions immediately halt TTS (&lt; 300ms target) and route cleanly into offline STT.
+        </p>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono">
+          <div className="px-3 py-2 rounded-xl border bg-amber-500/10 border-amber-500/20 text-amber-200">
+            Interruptions: {conversationStatus?.interruption_count ?? 0}
+          </div>
+          <div className="px-3 py-2 rounded-xl border bg-emerald-500/10 border-emerald-500/20 text-emerald-200">
+            False Triggers Blocked: {conversationStatus?.false_trigger_suppressed_count ?? 0}
+          </div>
+          <div className="px-3 py-2 rounded-xl border bg-cyan-500/10 border-cyan-500/20 text-cyan-200">
+            Last Cancel:{' '}
+            {conversationStatus?.last_interruption_latency_ms != null
+              ? `${conversationStatus.last_interruption_latency_ms} ms`
+              : 'N/A'}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-200">Enable Playback Barge-In</p>
+            <p className="text-[11px] text-fluent-muted">
+              Allow human speech detected during active TTS playback to cancel audio and capture command.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              updateBargeInConfig({
+                enabled: !(conversationStatus?.barge_in_enabled ?? true),
+              })
+            }
+            className={`w-11 h-6 rounded-full transition-colors p-0.5 flex items-center ${
+              conversationStatus?.barge_in_enabled ?? true
+                ? 'bg-amber-500 justify-end'
+                : 'bg-slate-700 justify-start'
+            }`}
+          >
+            <div className="w-4 h-4 rounded-full bg-white shadow-md" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-300">Acoustic Output Profile</label>
+            <select
+              aria-label="Barge-In Environment Mode"
+              value={conversationStatus?.environment_mode || 'headset'}
+              onChange={(e) =>
+                updateBargeInConfig({
+                  environmentMode: e.target.value as BargeInEnvironmentMode,
+                })
+              }
+              className="w-full bg-fluent-surface/80 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 font-mono"
+            >
+              <option value="headset">USB / Wired Headset (Recommended — Fast Trigger)</option>
+              <option value="speaker">Open Laptop Speakers (Strict Playback Masking)</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-200">Interruption Sensitivity</span>
+              <span className="font-mono text-amber-300 font-bold">
+                {Math.round((conversationStatus?.barge_in_sensitivity ?? 0.55) * 100)}%
+              </span>
+            </div>
+            <input
+              aria-label="Barge-In Sensitivity"
+              type="range"
+              min="0.1"
+              max="0.95"
+              step="0.05"
+              value={conversationStatus?.barge_in_sensitivity ?? 0.55}
+              onChange={(e) =>
+                updateBargeInConfig({ sensitivity: parseFloat(e.target.value) })
+              }
+              className="w-full accent-amber-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+            />
+            <div className="flex justify-between text-[10px] text-slate-500 font-mono">
+              <span>Strict (Blocks Noise)</span>
+              <span>Balanced (55%)</span>
+              <span>Fast (120ms)</span>
+            </div>
+          </div>
+        </div>
+
+        <p className="text-[11px] text-fluent-muted leading-relaxed">
+          Engineering disclosure: Speaker mode uses playback-envelope masking and echo-tail suppression rather than nonlinear adaptive acoustic echo cancellation (NLMS AEC). Use a USB headset for optimal barge-in responsiveness without speaker bleed.
         </p>
       </div>
 

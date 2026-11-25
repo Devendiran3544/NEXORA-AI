@@ -68,6 +68,7 @@ impl AudioState {
             (_, AudioState::Error) => true,
 
             // Recovery from error back to idle
+            (AudioState::Error, AudioState::Stopping) => true,
             (AudioState::Error, AudioState::Idle) => true,
             (AudioState::Error, AudioState::DeviceInitializing) => true,
 

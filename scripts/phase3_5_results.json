@@ -1,0 +1,97 @@
+{
+  "timestamp_utc": "2026-11-25T15:05:25Z",
+  "phase": "3.5",
+  "description": "Barge-In & Voice Conversation Infrastructure",
+  "automated_checks": {
+    "cargo_fmt": {
+      "passed": true,
+      "duration_s": 2.55
+    },
+    "cargo_clippy": {
+      "passed": true,
+      "duration_s": 88.19
+    },
+    "cargo_test_workspace": {
+      "passed": true,
+      "duration_s": 360.77,
+      "total_passed_tests": 96,
+      "total_ignored_tests": 0,
+      "test_suites_count": 24
+    },
+    "npm_typecheck": {
+      "passed": true,
+      "duration_s": 31.71
+    },
+    "vitest_desktop": {
+      "passed": true,
+      "duration_s": 31.19,
+      "total_passed_tests": null
+    },
+    "npm_build": {
+      "passed": true,
+      "duration_s": 58.47
+    }
+  },
+  "hardware_barge_in_verification": {
+    "input_devices": [
+      {
+        "name": "CABLE Output (VB-Audio Virtual Cable)",
+        "is_default": false,
+        "sample_rate": 48000,
+        "channels": 2
+      },
+      {
+        "name": "Microphone (3- USB PnP Sound Device)",
+        "is_default": true,
+        "sample_rate": 48000,
+        "channels": 2
+      },
+      {
+        "name": "Microphone Array (Realtek(R) Audio)",
+        "is_default": false,
+        "sample_rate": 48000,
+        "channels": 2
+      }
+    ],
+    "output_device": "Some(\"Speakers (3- USB PnP Sound Device)\")",
+    "output_available": true,
+    "barge_in_cycles": [
+      {
+        "cycle": 1,
+        "observed_cancel_ms": 15,
+        "reported_cancel_ms": 4,
+        "post_state": "Listening",
+        "audio_state": "Listening",
+        "false_triggers_suppressed": 0
+      },
+      {
+        "cycle": 2,
+        "observed_cancel_ms": 10,
+        "reported_cancel_ms": 8,
+        "post_state": "Listening",
+        "audio_state": "Listening",
+        "false_triggers_suppressed": 0
+      }
+    ],
+    "max_cancel_latency_ms": 15,
+    "whisper_interruption_stt": {
+      "text": "\"Stop reading now.\"",
+      "language": "english",
+      "inference_ms": 12350,
+      "is_local": true
+    },
+    "passed": true,
+    "duration_s": 135.73
+  },
+  "privacy_and_architecture": {
+    "zero_persistent_audio_files_in_repo": true,
+    "leaked_audio_files": [],
+    "zero_cloud_voice_endpoints": true,
+    "cloud_hits": [],
+    "capability_permission_guards_present": true,
+    "single_unified_utterance_sink_no_duplication": true,
+    "no_auto_llm_or_wakeword": true,
+    "passed": true
+  },
+  "overall_result": "PASS"
+}

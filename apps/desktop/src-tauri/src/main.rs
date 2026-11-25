@@ -9,7 +9,7 @@ use nexora_core::{CoreEngine, EventBus};
 use nexora_modules::{async_trait, ModuleManifest, ModuleRegistry, ModuleUiConfig, NexoraModule};
 use nexora_security::{AuditLogger, Capability, PermissionGuard};
 use nexora_storage::StorageEngine;
-use nexora_voice::{SttManager, SttModelManager, TtsManager, VoiceManager};
+use nexora_voice::{ConversationManager, SttManager, SttModelManager, TtsManager, VoiceManager};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::info;
@@ -165,14 +165,21 @@ async fn main() {
         stt_model_manager,
         orchestrator.resource_manager(),
     ));
-    let stt_sink = stt_manager.ensure_worker_started().await;
-    voice_manager.set_utterance_sink(Some(stt_sink)).await;
+    let _ = stt_manager.ensure_worker_started().await;
     let tts_manager = Arc::new(TtsManager::new(orchestrator.resource_manager()));
     tts_manager.ensure_worker_started().await;
+    let conversation_manager = Arc::new(ConversationManager::new(
+        voice_manager.clone(),
+        tts_manager.clone(),
+        stt_manager.clone(),
+        orchestrator.resource_manager(),
+    ));
+    conversation_manager.ensure_started().await;
 
     let shutdown_voice = voice_manager.clone();
     let shutdown_stt = stt_manager.clone();
     let shutdown_tts = tts_manager.clone();
+    let shutdown_conv = conversation_manager.clone();
     let shutdown_sidecar = sidecar.clone();
 
     let event_bus = EventBus::default();
@@ -200,6 +207,7 @@ async fn main() {
         voice_manager,
         stt_manager,
         tts_manager,
+        conversation_manager,
     };
 
     let app = tauri::Builder::default()
@@ -225,10 +233,18 @@ async fn main() {
             });
 
             let mut tts_rx = state.tts_manager.subscribe();
-            let tts_handle = handle;
+            let tts_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 while let Ok(evt) = tts_rx.recv().await {
                     let _ = tts_handle.emit("tts-telemetry", evt);
+                }
+            });
+
+            let mut conv_rx = state.conversation_manager.subscribe();
+            let conv_handle = handle;
+            tauri::async_runtime::spawn(async move {
+                while let Ok(evt) = conv_rx.recv().await {
+                    let _ = conv_handle.emit("conversation-telemetry", evt);
                 }
             });
             Ok(())
@@ -282,12 +298,19 @@ async fn main() {
             tts_resume,
             tts_clear_queue,
             tts_update_config,
+            conversation_start,
+            conversation_stop,
+            conversation_get_status,
+            conversation_interrupt,
+            conversation_update_barge_in_config,
+            conversation_clear_error,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building NEXORA AI desktop application");
 
     app.run(move |_app_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            let cm = shutdown_conv.clone();
             let vm = shutdown_voice.clone();
             let sm = shutdown_stt.clone();
             let tm = shutdown_tts.clone();
@@ -298,6 +321,7 @@ async fn main() {
                     .build()
                 {
                     rt.block_on(async move {
+                        cm.shutdown().await;
                         let _ = vm.stop_capture().await;
                         sm.shutdown().await;
                         tm.shutdown().await;
