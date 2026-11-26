@@ -6,6 +6,7 @@ pub struct MigrationManager;
 
 impl MigrationManager {
     const INITIAL_SCHEMA_VERSION: i64 = 1;
+    const ASSISTANT_SCHEMA_VERSION: i64 = 2;
 
     pub fn apply_migrations(conn: &mut Connection) -> StorageResult<()> {
         // Enforce SQLite pragmas for high performance and durability on AMD 3300U
@@ -166,6 +167,75 @@ impl MigrationManager {
 
             tx.commit()?;
             info!("Migration v1 applied successfully.");
+        }
+
+        if current_version < Self::ASSISTANT_SCHEMA_VERSION {
+            info!("Applying Migration v2: Tasks, Encrypted Memory, Approved Roots & Action History...");
+            let tx = conn.transaction()?;
+            tx.execute_batch(
+                r#"
+                -- Assistant Tasks & Reminders Table
+                CREATE TABLE IF NOT EXISTS assistant_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'completed', 'cancelled')),
+                    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high')),
+                    due_at TEXT,
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+                    completed_at TEXT
+                );
+
+                -- Encrypted Personal Knowledge & Preference Memory Table
+                CREATE TABLE IF NOT EXISTS memory_entries (
+                    memory_id TEXT PRIMARY KEY,
+                    category TEXT NOT NULL DEFAULT 'note',
+                    title TEXT NOT NULL,
+                    content_encrypted BLOB NOT NULL,
+                    nonce BLOB NOT NULL,
+                    tags TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+                );
+
+                -- User-Approved Local Workspace Roots
+                CREATE TABLE IF NOT EXISTS approved_roots (
+                    root_id TEXT PRIMARY KEY,
+                    path TEXT NOT NULL UNIQUE,
+                    label TEXT NOT NULL,
+                    added_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+                );
+
+                -- Assistant Task & Windows Automation Action History
+                CREATE TABLE IF NOT EXISTS assistant_actions (
+                    action_id TEXT PRIMARY KEY,
+                    intent_kind TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    detail_json TEXT NOT NULL DEFAULT '{}',
+                    requires_confirmation INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_tasks_status ON assistant_tasks(status, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_memory_updated ON memory_entries(updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_actions_created ON assistant_actions(created_at DESC);
+                "#,
+            )?;
+
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+                (
+                    Self::ASSISTANT_SCHEMA_VERSION,
+                    "assistant_tasks_memory_roots_actions",
+                    "a19f03c4e2d8b7c6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2",
+                ),
+            )?;
+
+            tx.commit()?;
+            info!("Migration v2 applied successfully.");
         }
 
         Ok(())

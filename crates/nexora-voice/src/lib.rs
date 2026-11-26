@@ -23,7 +23,8 @@ pub use barge_in::{
 pub use capture::{AudioDeviceInfo, AudioDeviceManager};
 pub use conversation::{
     ConversationManager, ConversationState, ConversationStateMachine, ConversationStatus,
-    ConversationTelemetryEvent, DEFAULT_CONVERSATION_STT_TIMEOUT_MS,
+    ConversationTelemetryEvent, VoiceTurnReply, VoiceTurnRequest, VoiceTurnResponder,
+    DEFAULT_CONVERSATION_AI_TIMEOUT_MS, DEFAULT_CONVERSATION_STT_TIMEOUT_MS,
 };
 pub use denoiser::AudioDenoiser;
 pub use error::{VoiceError, VoiceResult};

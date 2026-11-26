@@ -1,0 +1,38 @@
+[package]
+name = "nexora-assistant"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+nexora-core = { path = "../nexora-core" }
+nexora-security = { path = "../nexora-security" }
+nexora-storage = { path = "../nexora-storage" }
+nexora-ai = { path = "../nexora-ai" }
+nexora-voice = { path = "../nexora-voice" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+async-trait.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
+    "Win32_Foundation",
+] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Shutdown",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

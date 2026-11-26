@@ -7,6 +7,7 @@ members = [
     "crates/nexora-voice",
     "crates/nexora-storage",
     "crates/nexora-modules",
+    "crates/nexora-assistant",
     "tests",
 ]
 resolver = "2"

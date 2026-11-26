@@ -14,6 +14,9 @@ pub enum StorageError {
     #[error("Entity not found: {0}")]
     NotFound(String),
 
+    #[error("Validation error: {0}")]
+    Validation(String),
+
     #[error("Storage I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

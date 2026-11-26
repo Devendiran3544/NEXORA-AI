@@ -5,18 +5,128 @@ use crate::state::AudioState;
 use crate::stt::{
     AudioUtterance, SttManager, SttState, SttTranscriptionResult, MAX_STT_QUEUE_CAPACITY,
 };
-use crate::tts::{TtsManager, TtsSpeakAccepted, TtsSpeakRequest, TtsState, TtsTelemetryEvent};
+use crate::tts::{
+    TtsLanguage, TtsManager, TtsSpeakAccepted, TtsSpeakRequest, TtsState, TtsTelemetryEvent,
+};
+use async_trait::async_trait;
 use nexora_ai::ResourceManager;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, watch, Mutex, RwLock};
 use tracing::{info, warn};
 
 pub const DEFAULT_CONVERSATION_STT_TIMEOUT_MS: u64 = 45_000;
+pub const DEFAULT_CONVERSATION_AI_TIMEOUT_MS: u64 = 60_000;
+pub const MAX_SPOKEN_REPLY_CHARS: usize = 800;
 const RECENT_UTTERANCE_CACHE_CAP: usize = 32;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceTurnRequest {
+    pub utterance_id: String,
+    pub text: String,
+    pub language: String,
+    pub was_interruption: bool,
+    pub conversation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceTurnReply {
+    pub conversation_id: String,
+    pub user_message_id: String,
+    pub assistant_message_id: String,
+    pub reply_text: String,
+    pub spoken_text: String,
+    pub should_speak: bool,
+    pub language: Option<TtsLanguage>,
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
+    pub is_local: bool,
+    pub action_executed: Option<String>,
+}
+
+#[async_trait]
+pub trait VoiceTurnResponder: Send + Sync {
+    async fn respond_to_voice_turn(
+        &self,
+        request: VoiceTurnRequest,
+        cancel_rx: watch::Receiver<bool>,
+    ) -> VoiceResult<VoiceTurnReply>;
+}
+
+/// Strips markdown symbols cleanly and caps spoken monologue length at a natural sentence break
+/// so offline TTS playback stays responsive and never speaks endlessly.
+pub fn prepare_tts_speech_text(raw: &str, max_chars: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(max_chars + 32));
+    let mut in_code_fence = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+        let no_heading = trimmed
+            .trim_start_matches('#')
+            .trim_start_matches(['-', '*'])
+            .trim();
+        if no_heading.is_empty() {
+            continue;
+        }
+        for ch in no_heading.chars() {
+            if matches!(ch, '`' | '*' | '_' | '[' | ']' | '|') {
+                continue;
+            }
+            cleaned.push(ch);
+        }
+        cleaned.push(' ');
+        if cleaned.chars().count() >= max_chars {
+            break;
+        }
+    }
+
+    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+
+    let prefix: String = collapsed.chars().take(max_chars).collect();
+    if let Some(last_period) = prefix.rfind(['.', '!', '?', '।']) {
+        if last_period >= prefix.len() / 2 {
+            return prefix[..=last_period].trim().to_string();
+        }
+    }
+    if let Some(last_space) = prefix.rfind(' ') {
+        return format!("{}...", prefix[..last_space].trim());
+    }
+    prefix
+}
+
+/// Detects when open-speaker TTS output bled into the mic and transcribed right after playback ended,
+/// preventing self-referential conversation loops.
+pub fn is_likely_self_echo(transcript: &str, last_spoken: &str, since_spoken: Duration) -> bool {
+    if since_spoken > Duration::from_secs(4) {
+        return false;
+    }
+    let norm = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() >= 2)
+            .map(ToString::to_string)
+            .collect()
+    };
+    let t_words = norm(transcript);
+    let s_words = norm(last_spoken);
+    if t_words.len() < 3 || s_words.is_empty() {
+        return false;
+    }
+    let overlap = t_words.iter().filter(|w| s_words.contains(w)).count();
+    (overlap as f32) / (t_words.len() as f32) >= 0.78
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +135,7 @@ pub enum ConversationState {
     Idle,
     Listening,
     ProcessingSpeech,
+    AiResponding,
     Speaking,
     Interrupted,
     Recovering,
@@ -36,9 +147,10 @@ impl ConversationState {
             ConversationState::Idle => 0,
             ConversationState::Listening => 1,
             ConversationState::ProcessingSpeech => 2,
-            ConversationState::Speaking => 3,
-            ConversationState::Interrupted => 4,
-            ConversationState::Recovering => 5,
+            ConversationState::AiResponding => 3,
+            ConversationState::Speaking => 4,
+            ConversationState::Interrupted => 5,
+            ConversationState::Recovering => 6,
         }
     }
 
@@ -47,8 +159,9 @@ impl ConversationState {
             0 => ConversationState::Idle,
             1 => ConversationState::Listening,
             2 => ConversationState::ProcessingSpeech,
-            3 => ConversationState::Speaking,
-            4 => ConversationState::Interrupted,
+            3 => ConversationState::AiResponding,
+            4 => ConversationState::Speaking,
+            5 => ConversationState::Interrupted,
             _ => ConversationState::Recovering,
         }
     }
@@ -69,11 +182,19 @@ impl ConversationState {
                 | (ConversationState::Listening, ConversationState::Interrupted)
                 | (ConversationState::Listening, ConversationState::Idle)
                 | (ConversationState::Listening, ConversationState::Recovering)
-                // ProcessingSpeech -> returns to listening, idle, speaking, or recovering
+                // ProcessingSpeech -> AI response, returns to listening, idle, speaking, interrupted, or recovering
+                | (ConversationState::ProcessingSpeech, ConversationState::AiResponding)
                 | (ConversationState::ProcessingSpeech, ConversationState::Listening)
                 | (ConversationState::ProcessingSpeech, ConversationState::Speaking)
+                | (ConversationState::ProcessingSpeech, ConversationState::Interrupted)
                 | (ConversationState::ProcessingSpeech, ConversationState::Idle)
                 | (ConversationState::ProcessingSpeech, ConversationState::Recovering)
+                // AiResponding -> speaks reply, resumes listening silently, gets interrupted, or recovers
+                | (ConversationState::AiResponding, ConversationState::Speaking)
+                | (ConversationState::AiResponding, ConversationState::Listening)
+                | (ConversationState::AiResponding, ConversationState::Interrupted)
+                | (ConversationState::AiResponding, ConversationState::Idle)
+                | (ConversationState::AiResponding, ConversationState::Recovering)
                 // Speaking -> interrupted by user, completed back to listening/idle, or error recovery
                 | (ConversationState::Speaking, ConversationState::Interrupted)
                 | (ConversationState::Speaking, ConversationState::Listening)
@@ -157,6 +278,10 @@ pub struct ConversationStatus {
     pub last_error: Option<String>,
     pub listening_resumed: bool,
     pub stt_timeout_ms: u64,
+    pub auto_voice_reply: bool,
+    pub active_conversation_id: Option<String>,
+    pub last_ai_reply: Option<String>,
+    pub voice_turn_count: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +301,11 @@ pub enum ConversationTelemetryEvent {
         was_interruption: bool,
         status: ConversationStatus,
     },
+    AssistantReplyReady {
+        transcript: SttTranscriptionResult,
+        reply: VoiceTurnReply,
+        status: ConversationStatus,
+    },
     Recovered {
         message: String,
         status: ConversationStatus,
@@ -192,6 +322,8 @@ struct ConversationMetrics {
     last_interruption_latency_ms: Option<u64>,
     last_interruption_text: Option<String>,
     last_transcript: Option<SttTranscriptionResult>,
+    last_ai_reply: Option<String>,
+    voice_turn_count: u64,
     last_error: Option<String>,
     listening_resumed: bool,
 }
@@ -203,9 +335,16 @@ pub struct ConversationManager {
     resource_manager: Arc<ResourceManager>,
     state_machine: Arc<ConversationStateMachine>,
     session_active: Arc<AtomicBool>,
+    auto_voice_reply: Arc<AtomicBool>,
     interruption_in_progress: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     stt_timeout_ms: AtomicU64,
+    ai_timeout_ms: AtomicU64,
+    active_conversation_id: Arc<RwLock<Option<String>>>,
+    turn_responder: Arc<RwLock<Option<Arc<dyn VoiceTurnResponder>>>>,
+    active_ai_cancel: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    last_spoken_text: Arc<RwLock<Option<String>>>,
+    last_spoken_at: Arc<RwLock<Option<Instant>>>,
     metrics: Arc<RwLock<ConversationMetrics>>,
     recent_utterance_ids: Arc<Mutex<VecDeque<String>>>,
     utterance_tx: Mutex<Option<mpsc::Sender<AudioUtterance>>>,
@@ -246,9 +385,16 @@ impl ConversationManager {
             resource_manager,
             state_machine: Arc::new(ConversationStateMachine::new()),
             session_active: Arc::new(AtomicBool::new(false)),
+            auto_voice_reply: Arc::new(AtomicBool::new(true)),
             interruption_in_progress: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
             stt_timeout_ms: AtomicU64::new(stt_timeout.as_millis().max(50) as u64),
+            ai_timeout_ms: AtomicU64::new(DEFAULT_CONVERSATION_AI_TIMEOUT_MS),
+            active_conversation_id: Arc::new(RwLock::new(None)),
+            turn_responder: Arc::new(RwLock::new(None)),
+            active_ai_cancel: Arc::new(Mutex::new(None)),
+            last_spoken_text: Arc::new(RwLock::new(None)),
+            last_spoken_at: Arc::new(RwLock::new(None)),
             metrics: Arc::new(RwLock::new(ConversationMetrics::default())),
             recent_utterance_ids: Arc::new(Mutex::new(VecDeque::with_capacity(
                 RECENT_UTTERANCE_CACHE_CAP,
@@ -258,6 +404,35 @@ impl ConversationManager {
             worker_handles: Mutex::new(Vec::new()),
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             telemetry_tx,
+        }
+    }
+
+    pub async fn set_turn_responder(&self, responder: Option<Arc<dyn VoiceTurnResponder>>) {
+        let mut guard = self.turn_responder.write().await;
+        *guard = responder;
+    }
+
+    pub fn set_auto_voice_reply(&self, enabled: bool) {
+        self.auto_voice_reply.store(enabled, Ordering::SeqCst);
+    }
+
+    pub async fn set_active_conversation_id(&self, conversation_id: Option<String>) {
+        let mut guard = self.active_conversation_id.write().await;
+        *guard = conversation_id;
+    }
+
+    pub fn set_ai_timeout(&self, timeout: Duration) {
+        self.ai_timeout_ms
+            .store(timeout.as_millis().max(50) as u64, Ordering::SeqCst);
+    }
+
+    async fn cancel_active_ai_turn(&self) -> bool {
+        let mut guard = self.active_ai_cancel.lock().await;
+        if let Some(tx) = guard.take() {
+            let _ = tx.send(true);
+            true
+        } else {
+            false
         }
     }
 
@@ -357,6 +532,10 @@ impl ConversationManager {
             last_error: m.last_error.clone(),
             listening_resumed: m.listening_resumed,
             stt_timeout_ms: self.stt_timeout_ms.load(Ordering::Relaxed),
+            auto_voice_reply: self.auto_voice_reply.load(Ordering::SeqCst),
+            active_conversation_id: self.active_conversation_id.read().await.clone(),
+            last_ai_reply: m.last_ai_reply.clone(),
+            voice_turn_count: m.voice_turn_count,
         }
     }
 
@@ -413,11 +592,12 @@ impl ConversationManager {
         Ok(self.status().await)
     }
 
-    /// Stops voice conversation safely, cancelling any TTS playback, STT decoding, and mic threads.
+    /// Stops voice conversation safely, cancelling any TTS playback, STT decoding, AI turn, and mic threads.
     pub async fn stop_conversation(&self) -> VoiceResult<ConversationStatus> {
         self.session_active.store(false, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
 
+        let _ = self.cancel_active_ai_turn().await;
         let _ = self.stt_manager.cancel_transcription().await;
         let _ = self.tts_manager.stop().await;
         let _ = self.voice_manager.stop_capture().await;
@@ -431,12 +611,20 @@ impl ConversationManager {
         Ok(self.status().await)
     }
 
-    /// Initiates offline TTS playback cleanly within conversation state tracking.
-    /// Does NOT automatically activate the microphone when conversation session is Idle.
-    pub async fn speak(self: &Arc<Self>, req: TtsSpeakRequest) -> VoiceResult<TtsSpeakAccepted> {
-        let _ = self.ensure_started().await;
-        let accepted = self.tts_manager.speak(req).await?;
+    async fn speak_internal(&self, req: TtsSpeakRequest) -> VoiceResult<TtsSpeakAccepted> {
+        {
+            *self.last_spoken_text.write().await = Some(req.text.clone());
+            *self.last_spoken_at.write().await = Some(Instant::now());
+        }
+        let prev_state = self.state_machine.current();
         let _ = self.state_machine.transition(ConversationState::Speaking);
+        let accepted = match self.tts_manager.speak(req).await {
+            Ok(acc) => acc,
+            Err(e) => {
+                self.state_machine.force(prev_state);
+                return Err(e);
+            }
+        };
         {
             self.metrics.write().await.listening_resumed = false;
         }
@@ -444,7 +632,14 @@ impl ConversationManager {
         Ok(accepted)
     }
 
-    /// Manually interrupts active TTS playback immediately (same path as voice barge-in cancellation).
+    /// Initiates offline TTS playback cleanly within conversation state tracking.
+    /// Does NOT automatically activate the microphone when conversation session is Idle.
+    pub async fn speak(self: &Arc<Self>, req: TtsSpeakRequest) -> VoiceResult<TtsSpeakAccepted> {
+        let _ = self.ensure_started().await;
+        self.speak_internal(req).await
+    }
+
+    /// Manually interrupts active TTS playback or in-flight voice AI generation immediately.
     pub async fn interrupt_now(self: &Arc<Self>) -> VoiceResult<ConversationStatus> {
         let _ = self.ensure_started().await;
         self.execute_interruption_cancellation(1.0, false).await;
@@ -489,6 +684,8 @@ impl ConversationManager {
         }
 
         let t0 = Instant::now();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        let _ = self.cancel_active_ai_turn().await;
         // 1. Immediately clear playback echo-tail mask so ongoing user words are captured intact
         self.tts_manager
             .playback_reference()
@@ -569,7 +766,11 @@ impl ConversationManager {
                 TtsState::Speaking | TtsState::Synthesizing | TtsState::Paused
             );
 
-            if cur == ConversationState::Speaking || tts_active {
+            if matches!(
+                cur,
+                ConversationState::Speaking | ConversationState::AiResponding
+            ) || tts_active
+            {
                 let conf = match bi_rx.try_recv() {
                     Ok(ev) => ev.confidence,
                     Err(_) => 0.85,
@@ -580,9 +781,10 @@ impl ConversationManager {
     }
 
     /// Processes a single utterance (either pushed by VAD or injected directly in tests) through
-    /// offline STT with deduplication, cancellation safety, and timeout recovery.
+    /// offline STT and (when enabled & non-empty) automatic AI response -> bounded TTS playback,
+    /// resuming Listening safely across empty transcripts, timeouts, cancellations, and self-echoes.
     pub async fn process_captured_utterance(
-        &self,
+        self: &Arc<Self>,
         utterance: AudioUtterance,
     ) -> VoiceResult<Option<SttTranscriptionResult>> {
         // Deduplication gate ensures an interrupted utterance is never transcribed twice
@@ -598,12 +800,12 @@ impl ConversationManager {
             cache.push_back(utterance.utterance_id.clone());
         }
 
-        // If TTS somehow remained active right as an interruption utterance arrived, stop it immediately
+        // If TTS or an older AI generation remained active right as an interruption arrived, cancel immediately
         if utterance.is_interruption
-            && matches!(
+            && (matches!(
                 self.tts_manager.get_status().await.state,
                 TtsState::Speaking | TtsState::Synthesizing
-            )
+            ) || self.state_machine.current() == ConversationState::AiResponding)
         {
             self.execute_interruption_cancellation(0.9, true).await;
         }
@@ -620,50 +822,26 @@ impl ConversationManager {
         let stt_future = self.stt_manager.transcribe_utterance(&utterance);
         let outcome = tokio::time::timeout(timeout_dur, stt_future).await;
 
-        // If user stopped or shut down while STT ran, cancel silently without overwriting Idle
+        // If user stopped, interrupted with a newer generation, or shut down while STT ran, cancel cleanly
         if self.shutdown_flag.load(Ordering::SeqCst)
             || gen != self.generation.load(Ordering::SeqCst)
         {
             let _ = self.stt_manager.cancel_transcription().await;
-            self.state_machine.force(ConversationState::Idle);
+            if self.shutdown_flag.load(Ordering::SeqCst)
+                || !self.session_active.load(Ordering::SeqCst)
+            {
+                self.state_machine.force(ConversationState::Idle);
+            } else {
+                let _ = self.state_machine.transition(ConversationState::Listening);
+            }
             return Err(VoiceError::SttCancelled);
         }
 
-        match outcome {
-            Ok(Ok(result)) => {
-                {
-                    let mut m = self.metrics.write().await;
-                    m.last_transcript = Some(result.clone());
-                    m.last_error = None;
-                    if utterance.is_interruption
-                        && !result.is_blank_or_noise
-                        && !result.text.is_empty()
-                    {
-                        m.last_interruption_text = Some(result.text.clone());
-                    }
-                    m.listening_resumed = self.session_active.load(Ordering::SeqCst);
-                }
-
-                if self.session_active.load(Ordering::SeqCst) {
-                    let _ = self.state_machine.transition(ConversationState::Listening);
-                } else {
-                    let _ = self.state_machine.transition(ConversationState::Idle);
-                }
-
-                let status = self.status().await;
-                let _ = self
-                    .telemetry_tx
-                    .send(ConversationTelemetryEvent::SpeechProcessed {
-                        result: result.clone(),
-                        was_interruption: utterance.is_interruption,
-                        status: status.clone(),
-                    });
-                self.emit_state_changed("Listening resumed").await;
-                Ok(Some(result))
-            }
+        let result = match outcome {
+            Ok(Ok(r)) => r,
             Ok(Err(VoiceError::SttCancelled)) => {
                 self.return_to_post_recovery_state().await;
-                Err(VoiceError::SttCancelled)
+                return Err(VoiceError::SttCancelled);
             }
             Ok(Err(e)) => {
                 let err_msg = e.to_string();
@@ -674,11 +852,11 @@ impl ConversationManager {
                 }
                 let err_st = self.status().await;
                 let _ = self.telemetry_tx.send(ConversationTelemetryEvent::Error {
-                    message: err_msg.clone(),
+                    message: err_msg,
                     status: err_st,
                 });
                 self.return_to_post_recovery_state().await;
-                Err(e)
+                return Err(e);
             }
             Err(_elapsed) => {
                 // STT timeout exceeded -> cancel orphan request cleanly and recover
@@ -696,9 +874,232 @@ impl ConversationManager {
                     status,
                 });
                 self.return_to_post_recovery_state().await;
-                Err(err)
+                return Err(err);
+            }
+        };
+
+        let is_empty = result.is_blank_or_noise || result.text.trim().is_empty();
+        {
+            let mut m = self.metrics.write().await;
+            m.last_transcript = Some(result.clone());
+            m.last_error = None;
+            if utterance.is_interruption && !is_empty {
+                m.last_interruption_text = Some(result.text.clone());
+            }
+            m.listening_resumed = self.session_active.load(Ordering::SeqCst);
+        }
+
+        let responder_opt = if self.auto_voice_reply.load(Ordering::SeqCst) {
+            self.turn_responder.read().await.clone()
+        } else {
+            None
+        };
+
+        // Empty / noise transcripts never invoke AI or speak; resume Listening cleanly.
+        if is_empty || responder_opt.is_none() {
+            if self.session_active.load(Ordering::SeqCst) {
+                let _ = self.state_machine.transition(ConversationState::Listening);
+            } else {
+                let _ = self.state_machine.transition(ConversationState::Idle);
+            }
+            let status = self.status().await;
+            let _ = self
+                .telemetry_tx
+                .send(ConversationTelemetryEvent::SpeechProcessed {
+                    result: result.clone(),
+                    was_interruption: utterance.is_interruption,
+                    status,
+                });
+            let reason = if is_empty {
+                "Blank speech ignored; listening resumed"
+            } else {
+                "Listening resumed"
+            };
+            self.emit_state_changed(reason).await;
+            return Ok(Some(result));
+        }
+
+        // Anti-self-echo safety check when open speakers bleed just after TTS finishes
+        let echo_detected = {
+            let last_txt = self.last_spoken_text.read().await.clone();
+            let last_at = *self.last_spoken_at.read().await;
+            if let (Some(spoken), Some(at)) = (last_txt, last_at) {
+                is_likely_self_echo(&result.text, &spoken, at.elapsed())
+            } else {
+                false
+            }
+        };
+
+        if echo_detected {
+            warn!(
+                "Suppressed likely speaker self-echo transcript: {:?}",
+                result.text
+            );
+            if self.session_active.load(Ordering::SeqCst) {
+                let _ = self.state_machine.transition(ConversationState::Listening);
+            } else {
+                let _ = self.state_machine.transition(ConversationState::Idle);
+            }
+            self.emit_state_changed("Suppressed self-echo; listening resumed")
+                .await;
+            return Ok(Some(result));
+        }
+
+        // Emit processed speech event first before entering AI orchestration
+        let pre_ai_status = self.status().await;
+        let _ = self
+            .telemetry_tx
+            .send(ConversationTelemetryEvent::SpeechProcessed {
+                result: result.clone(),
+                was_interruption: utterance.is_interruption,
+                status: pre_ai_status,
+            });
+
+        let responder = responder_opt.expect("checked Some above");
+        let _ = self
+            .state_machine
+            .transition(ConversationState::AiResponding);
+        self.emit_state_changed("Generating assistant response")
+            .await;
+
+        let (ai_cancel_tx, ai_cancel_rx) = watch::channel(false);
+        {
+            *self.active_ai_cancel.lock().await = Some(ai_cancel_tx);
+        }
+
+        let conv_id = self.active_conversation_id.read().await.clone();
+        let turn_req = VoiceTurnRequest {
+            utterance_id: result.utterance_id.clone(),
+            text: result.text.clone(),
+            language: result.language.clone(),
+            was_interruption: utterance.is_interruption,
+            conversation_id: conv_id,
+        };
+
+        let ai_timeout = Duration::from_millis(self.ai_timeout_ms.load(Ordering::Relaxed));
+        let ai_outcome = tokio::time::timeout(
+            ai_timeout,
+            responder.respond_to_voice_turn(turn_req, ai_cancel_rx),
+        )
+        .await;
+        {
+            *self.active_ai_cancel.lock().await = None;
+        }
+
+        // Drop stale AI outputs immediately if interrupted/stopped during AI inference
+        if self.shutdown_flag.load(Ordering::SeqCst)
+            || gen != self.generation.load(Ordering::SeqCst)
+        {
+            if self.shutdown_flag.load(Ordering::SeqCst)
+                || !self.session_active.load(Ordering::SeqCst)
+            {
+                self.state_machine.force(ConversationState::Idle);
+            } else {
+                let _ = self.state_machine.transition(ConversationState::Listening);
+            }
+            return Ok(Some(result));
+        }
+
+        let reply = match ai_outcome {
+            Ok(Ok(r)) => r,
+            Ok(Err(VoiceError::SttCancelled)) => {
+                self.return_to_post_recovery_state().await;
+                return Ok(Some(result));
+            }
+            Ok(Err(e)) => {
+                let err_msg = e.to_string();
+                let _ = self.state_machine.transition(ConversationState::Recovering);
+                self.metrics.write().await.last_error = Some(err_msg.clone());
+                let st = self.status().await;
+                let _ = self.telemetry_tx.send(ConversationTelemetryEvent::Error {
+                    message: err_msg,
+                    status: st,
+                });
+                self.return_to_post_recovery_state().await;
+                return Ok(Some(result));
+            }
+            Err(_elapsed) => {
+                let err_msg = format!(
+                    "Assistant response timed out after {} ms",
+                    ai_timeout.as_millis()
+                );
+                let _ = self.state_machine.transition(ConversationState::Recovering);
+                self.metrics.write().await.last_error = Some(err_msg.clone());
+                let st = self.status().await;
+                let _ = self.telemetry_tx.send(ConversationTelemetryEvent::Error {
+                    message: err_msg,
+                    status: st,
+                });
+                self.return_to_post_recovery_state().await;
+                return Ok(Some(result));
+            }
+        };
+
+        {
+            *self.active_conversation_id.write().await = Some(reply.conversation_id.clone());
+            let mut m = self.metrics.write().await;
+            m.last_ai_reply = Some(reply.reply_text.clone());
+            m.voice_turn_count += 1;
+            m.last_error = None;
+        }
+
+        let tts_st = self.tts_manager.get_status().await;
+        let spoken_clean = prepare_tts_speech_text(&reply.spoken_text, MAX_SPOKEN_REPLY_CHARS);
+        let should_speak_now = reply.should_speak
+            && tts_st.config.enabled
+            && !spoken_clean.is_empty()
+            && self.session_active.load(Ordering::SeqCst)
+            && !self.shutdown_flag.load(Ordering::SeqCst)
+            && gen == self.generation.load(Ordering::SeqCst);
+
+        let reply_status = self.status().await;
+        let _ = self
+            .telemetry_tx
+            .send(ConversationTelemetryEvent::AssistantReplyReady {
+                transcript: result.clone(),
+                reply: reply.clone(),
+                status: reply_status,
+            });
+
+        if should_speak_now {
+            match self
+                .speak_internal(TtsSpeakRequest {
+                    text: spoken_clean,
+                    voice_id: None,
+                    language: reply.language,
+                    interrupt: true,
+                })
+                .await
+            {
+                Ok(_) => {
+                    // State stays Speaking; lifecycle_monitor_loop resumes Listening after playback
+                    return Ok(Some(result));
+                }
+                Err(e) => {
+                    let err_msg = format!("TTS reply playback skipped: {}", e);
+                    warn!("{}", err_msg);
+                    self.metrics.write().await.last_error = Some(err_msg.clone());
+                    let _ = self.state_machine.transition(ConversationState::Recovering);
+                    let st = self.status().await;
+                    let _ = self.telemetry_tx.send(ConversationTelemetryEvent::Error {
+                        message: err_msg,
+                        status: st,
+                    });
+                    self.return_to_post_recovery_state().await;
+                    return Ok(Some(result));
+                }
             }
         }
+
+        if self.session_active.load(Ordering::SeqCst) {
+            self.metrics.write().await.listening_resumed = true;
+            let _ = self.state_machine.transition(ConversationState::Listening);
+            self.emit_state_changed("Listening resumed").await;
+        } else {
+            let _ = self.state_machine.transition(ConversationState::Idle);
+            self.emit_state_changed("Response ready").await;
+        }
+        Ok(Some(result))
     }
 
     async fn return_to_post_recovery_state(&self) {
@@ -905,7 +1306,7 @@ mod tests {
     struct SlowMockStt {
         delay_ms: AtomicU64,
         calls: AtomicU64,
-        text: String,
+        text: RwLock<String>,
     }
 
     #[async_trait]
@@ -951,14 +1352,15 @@ mod tests {
                     _ = tokio::time::sleep(Duration::from_millis(d)) => {}
                 }
             }
+            let raw_text = self.text.read().await.clone();
             let segs = vec![SttSegment {
                 id: 0,
-                text: self.text.clone(),
+                text: raw_text.clone(),
                 start_sec: 0.0,
                 end_sec: 1.0,
                 no_speech_prob: 0.02,
             }];
-            let (cleaned, blank) = sanitize_whisper_text(&self.text, &segs);
+            let (cleaned, blank) = sanitize_whisper_text(&raw_text, &segs);
             Ok(SttTranscriptionResult {
                 utterance_id: utterance_id.to_string(),
                 text: cleaned,
@@ -1025,7 +1427,7 @@ mod tests {
         let stt_backend = Arc::new(SlowMockStt {
             delay_ms: AtomicU64::new(stt_delay_ms),
             calls: AtomicU64::new(0),
-            text: stt_text.to_string(),
+            text: RwLock::new(stt_text.to_string()),
         });
         let stt = Arc::new(SttManager::with_backend(
             mm,
@@ -1318,5 +1720,208 @@ mod tests {
         ));
 
         conv.shutdown().await;
+    }
+
+    struct MockVoiceResponder {
+        calls: AtomicU64,
+        delay_ms: AtomicU64,
+        fail_next: AtomicBool,
+        reply_text: String,
+    }
+
+    #[async_trait]
+    impl VoiceTurnResponder for MockVoiceResponder {
+        async fn respond_to_voice_turn(
+            &self,
+            request: VoiceTurnRequest,
+            mut cancel_rx: watch::Receiver<bool>,
+        ) -> VoiceResult<VoiceTurnReply> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let delay = self.delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                tokio::select! {
+                    _ = cancel_rx.changed() => return Err(VoiceError::SttCancelled),
+                    _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
+                }
+            }
+            if self.fail_next.swap(false, Ordering::SeqCst) {
+                return Err(VoiceError::ConversationError(
+                    "Simulated AI provider offline under LOCAL_ONLY".to_string(),
+                ));
+            }
+            Ok(VoiceTurnReply {
+                conversation_id: request
+                    .conversation_id
+                    .unwrap_or_else(|| "conv-voice-1".to_string()),
+                user_message_id: "usr-1".to_string(),
+                assistant_message_id: "ast-1".to_string(),
+                reply_text: self.reply_text.clone(),
+                spoken_text: self.reply_text.clone(),
+                should_speak: true,
+                language: Some(TtsLanguage::English),
+                provider_id: Some("local_sidecar".to_string()),
+                model: Some("Qwen2.5-1.5B".to_string()),
+                is_local: true,
+                action_executed: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase3_6_automatic_stt_ai_tts_loop_and_resume() {
+        let (conv, stt_backend, _pb) = build_harness(10, "What is my memory status?", 5);
+        let responder = Arc::new(MockVoiceResponder {
+            calls: AtomicU64::new(0),
+            delay_ms: AtomicU64::new(15),
+            fail_next: AtomicBool::new(false),
+            reply_text: "System memory is healthy with 4 GB free.".to_string(),
+        });
+        conv.set_turn_responder(Some(responder.clone())).await;
+        conv.ensure_started().await;
+        conv.session_active.store(true, Ordering::SeqCst);
+        conv.state_machine.force(ConversationState::Listening);
+
+        let utt = AudioUtterance::from_canonical_pcm(vec![350i16; 4800]);
+        conv.process_captured_utterance(utt).await.unwrap();
+
+        assert_eq!(stt_backend.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(responder.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(conv.status().await.voice_turn_count, 1);
+
+        // Wait cleanly for mock TTS playback to complete and resume Listening/Idle
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut st = conv.status().await;
+        while tokio::time::Instant::now() < deadline {
+            st = conv.status().await;
+            if st.tts_state == TtsState::Idle
+                && matches!(
+                    st.state,
+                    ConversationState::Listening | ConversationState::Idle
+                )
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(st.tts_state, TtsState::Idle);
+        assert!(
+            matches!(
+                st.state,
+                ConversationState::Listening | ConversationState::Idle
+            ),
+            "Unexpected post-playback state: {:?}",
+            st.state
+        );
+        conv.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_phase3_6_blank_transcript_and_self_echo_suppressed() {
+        let (conv, stt_backend, _pb) = build_harness(10, "[BLANK_AUDIO]", 15);
+        let responder = Arc::new(MockVoiceResponder {
+            calls: AtomicU64::new(0),
+            delay_ms: AtomicU64::new(0),
+            fail_next: AtomicBool::new(false),
+            reply_text: "Should never trigger".to_string(),
+        });
+        conv.set_turn_responder(Some(responder.clone())).await;
+        conv.ensure_started().await;
+        conv.session_active.store(true, Ordering::SeqCst);
+        conv.state_machine.force(ConversationState::Listening);
+
+        conv.process_captured_utterance(AudioUtterance::from_canonical_pcm(vec![100i16; 3200]))
+            .await
+            .unwrap();
+        assert_eq!(responder.calls.load(Ordering::SeqCst), 0);
+
+        // Simulate immediate open-speaker self-echo right after TTS output
+        *conv.last_spoken_text.write().await =
+            Some("Your system health is completely normal today".to_string());
+        *conv.last_spoken_at.write().await = Some(Instant::now());
+        *stt_backend.text.write().await = "system health is completely normal today".to_string();
+
+        conv.process_captured_utterance(AudioUtterance::from_canonical_pcm(vec![400i16; 3200]))
+            .await
+            .unwrap();
+        assert_eq!(
+            responder.calls.load(Ordering::SeqCst),
+            0,
+            "Self-echo immediately after TTS must not loop AI back to itself"
+        );
+        conv.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_phase3_6_barge_in_cancels_inflight_ai_response_cleanly() {
+        let (conv, _stt_backend, _pb) = build_harness(10, "Tell me a long story", 15);
+        let responder = Arc::new(MockVoiceResponder {
+            calls: AtomicU64::new(0),
+            delay_ms: AtomicU64::new(600),
+            fail_next: AtomicBool::new(false),
+            reply_text: "Stale cancelled story that must never speak".to_string(),
+        });
+        conv.set_turn_responder(Some(responder)).await;
+        conv.ensure_started().await;
+        conv.session_active.store(true, Ordering::SeqCst);
+        conv.state_machine.force(ConversationState::Listening);
+
+        let conv_clone = conv.clone();
+        let h = tokio::spawn(async move {
+            conv_clone
+                .process_captured_utterance(AudioUtterance::from_canonical_pcm(vec![400i16; 3200]))
+                .await
+        });
+
+        for _ in 0..40 {
+            if conv.current_state() == ConversationState::AiResponding {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(conv.current_state(), ConversationState::AiResponding);
+
+        let st_after = conv.interrupt_now().await.unwrap();
+        let _ = h.await.unwrap();
+        assert_eq!(st_after.tts_state, TtsState::Idle);
+        assert_eq!(conv.status().await.voice_turn_count, 0);
+        conv.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_phase3_6_ai_error_recovers_cleanly_without_crash() {
+        let (conv, _stt_backend, _pb) = build_harness(10, "Hello Nexora", 15);
+        let responder = Arc::new(MockVoiceResponder {
+            calls: AtomicU64::new(0),
+            delay_ms: AtomicU64::new(5),
+            fail_next: AtomicBool::new(true),
+            reply_text: "Recovered".to_string(),
+        });
+        conv.set_turn_responder(Some(responder)).await;
+        conv.ensure_started().await;
+        conv.session_active.store(true, Ordering::SeqCst);
+        conv.state_machine.force(ConversationState::Listening);
+
+        conv.process_captured_utterance(AudioUtterance::from_canonical_pcm(vec![400i16; 3200]))
+            .await
+            .unwrap();
+        let st = conv.status().await;
+        assert!(st
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("LOCAL_ONLY"));
+        assert_eq!(st.tts_state, TtsState::Idle);
+        conv.shutdown().await;
+    }
+
+    #[test]
+    fn test_prepare_tts_speech_text_sanitizes_markdown_and_caps_monologue() {
+        let md = "### System Report\n- **CPU**: `Ryzen 3 3300U` ready.\n```rust\nfn hidden() {}\n```\nSecond sentence here.";
+        let spoken = prepare_tts_speech_text(md, 120);
+        assert!(!spoken.contains("```"));
+        assert!(!spoken.contains("**"));
+        assert!(!spoken.contains("hidden"));
+        assert!(spoken.contains("System Report"));
+        assert!(spoken.len() <= 125);
     }
 }
