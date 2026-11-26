@@ -40,6 +40,8 @@ NEXORA-AI/
 |   |-- nexora-storage/               # SQLite WAL Engine, AES-256-GCM Envelope Encryption
 |   |-- nexora-ai/                    # Hybrid AI Orchestrator, Cloud & Sidecar Connectors
 |   |-- nexora-modules/               # Module Registry, Lifecycle Controller, Manifests
+|   |-- nexora-voice/                 # Audio Capture, RNNoise, VAD, Whisper STT, OneCore TTS, Barge-In & Voice Loop
+|   |-- nexora-assistant/             # Unified Intent Classifier, Productivity, Docs & Guarded Windows Ops
 |-- services/
 |   |-- ai-engine/                    # Python Local Inference Microservice (ONNX / GGUF)
 |-- packages/
@@ -70,6 +72,8 @@ NEXORA-AI/
 - [Security Policy](docs/SECURITY_POLICY.md)
 - [Architecture Decision Records (ADRs)](docs/ARCHITECTURE_DECISIONS.md)
 - [Foundation Phase Final Report](docs/FOUNDATION_PHASE_REPORT.md)
+- [Phase 3.5 Barge-In Implementation Report](docs/PHASE_3_5_BARGE_IN_IMPLEMENTATION_REPORT.md)
+- [Final Development Report](FINAL_DEVELOPMENT_REPORT.md)
 
 ---
 
