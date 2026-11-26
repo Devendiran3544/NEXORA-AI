@@ -8,6 +8,7 @@ import { ModelManagerView } from './components/ModelManagerView';
 import { ModulesView } from './components/ModulesView';
 import { SettingsView } from './components/SettingsView';
 import { HudView } from './components/HudView';
+import { WorkspaceView } from './components/WorkspaceView';
 
 export const App: React.FC = () => {
   const {
@@ -19,6 +20,13 @@ export const App: React.FC = () => {
     loadConversations,
     loadModels,
     loadRoutingMode,
+    refreshConversationStatus,
+    loadAssistantWorkspace,
+    initVoiceListener,
+    initSttListeners,
+    initTtsListener,
+    initConversationListener,
+    initAiStreamListener,
   } = useAppStore();
 
   useEffect(() => {
@@ -29,13 +37,30 @@ export const App: React.FC = () => {
     loadConversations();
     loadModels();
     loadRoutingMode();
+    refreshConversationStatus();
+    loadAssistantWorkspace();
+
+    const cleanups = [
+      initVoiceListener(),
+      initSttListeners(),
+      initTtsListener(),
+      initConversationListener(),
+      initAiStreamListener(),
+    ];
 
     // Heartbeat for hardware telemetry (CPU, RAM)
     const interval = setInterval(() => {
       refreshHealth();
     }, 4000);
 
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      cleanups.forEach((p) => {
+        p.then((unlisten) => {
+          if (unlisten) unlisten();
+        });
+      });
+    };
   }, [
     loadConfig,
     refreshHealth,
@@ -43,6 +68,13 @@ export const App: React.FC = () => {
     loadConversations,
     loadModels,
     loadRoutingMode,
+    refreshConversationStatus,
+    loadAssistantWorkspace,
+    initVoiceListener,
+    initSttListeners,
+    initTtsListener,
+    initConversationListener,
+    initAiStreamListener,
   ]);
 
   // Mode B: Futuristic Floating HUD
@@ -64,6 +96,7 @@ export const App: React.FC = () => {
         <main className="flex-1 flex overflow-hidden bg-fluent-dark">
           {activeTab === 'dashboard' && <DashboardView />}
           {activeTab === 'chat' && <ChatView />}
+          {activeTab === 'workspace' && <WorkspaceView />}
           {activeTab === 'models' && <ModelManagerView />}
           {activeTab === 'modules' && <ModulesView />}
           {activeTab === 'settings' && <SettingsView />}

@@ -2582,6 +2582,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexora-assistant"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "nexora-ai",
+ "nexora-core",
+ "nexora-security",
+ "nexora-storage",
+ "nexora-voice",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows 0.62.2",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "nexora-core"
 version = "0.1.0"
 dependencies = [
@@ -2602,6 +2623,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "nexora-ai",
+ "nexora-assistant",
  "nexora-core",
  "nexora-modules",
  "nexora-security",

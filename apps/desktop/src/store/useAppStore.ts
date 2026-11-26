@@ -1,14 +1,24 @@
 import { create } from 'zustand';
 import {
+  AiStreamChunkEvent,
+  AppCatalogEntry,
   AppConfig,
+  ApprovedRoot,
+  AssistantActionRecord,
+  AssistantTask,
   AudioDeviceInfo,
   BargeInEnvironmentMode,
   ChatMessage,
   ConversationStatus,
   ConversationSummary,
   ConversationTelemetryEvent,
+  DocumentSummaryResult,
+  FileSearchMatch,
+  KnowledgeSearchResult,
+  MemoryEntry,
   ModelMetadata,
   ModuleSummary,
+  PendingConfirmation,
   ProviderHealth,
   ResourceSnapshot,
   RoutingMode,
@@ -28,15 +38,71 @@ import {
   UiMode,
   VoiceStatus,
   VoiceTelemetryEvent,
+  VolumeState,
+  WindowsSystemOverview,
 } from '@nexora/shared-types';
 import { IpcClient } from '../services/ipcClient';
 
+type AppTab = 'dashboard' | 'workspace' | 'modules' | 'chat' | 'models' | 'settings';
+
+const sharedListeners: Record<
+  string,
+  {
+    count: number;
+    unlisten: (() => void) | null;
+    pending: Promise<(() => void) | undefined> | null;
+  }
+> = {};
+
+async function acquireSharedListener(
+  key: string,
+  register: (listen: typeof import('@tauri-apps/api/event').listen) => Promise<() => void>
+): Promise<(() => void) | undefined> {
+  if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) {
+    return undefined;
+  }
+  const slot =
+    sharedListeners[key] ??
+    (sharedListeners[key] = { count: 0, unlisten: null, pending: null });
+  slot.count += 1;
+
+  if (!slot.unlisten && !slot.pending) {
+    slot.pending = (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const unlisten = await register(listen);
+        slot.unlisten = unlisten;
+        return unlisten;
+      } catch (err) {
+        console.warn(`Tauri listener ${key} not available:`, err);
+        return undefined;
+      } finally {
+        slot.pending = null;
+      }
+    })();
+  }
+  if (slot.pending) {
+    await slot.pending;
+  }
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    slot.count = Math.max(0, slot.count - 1);
+    if (slot.count === 0 && slot.unlisten) {
+      slot.unlisten();
+      slot.unlisten = null;
+    }
+  };
+}
+
 interface AppStoreState {
   // Navigation & UI
-  activeTab: 'dashboard' | 'modules' | 'chat' | 'models' | 'settings';
+  activeTab: AppTab;
   uiMode: UiMode;
   setUiMode: (mode: UiMode) => void;
-  setActiveTab: (tab: 'dashboard' | 'modules' | 'chat' | 'models' | 'settings') => void;
+  setActiveTab: (tab: AppTab) => void;
 
   // Configuration
   config: AppConfig | null;
@@ -59,6 +125,8 @@ interface AppStoreState {
   activeConversationId: string | null;
   messages: ChatMessage[];
   isThinking: boolean;
+  streamingMessage: string | null;
+  streamingConversationId: string | null;
   loadConversations: () => Promise<void>;
   selectConversation: (conversationId: string) => Promise<void>;
   createNewConversation: (title?: string, model?: string) => Promise<string>;
@@ -67,6 +135,8 @@ interface AppStoreState {
   exportConversation: (conversationId: string, format: 'json' | 'markdown') => Promise<string>;
   sendMessage: (prompt: string) => Promise<void>;
   stopGeneration: () => void;
+  handleAiStreamChunk: (chunk: AiStreamChunkEvent) => void;
+  initAiStreamListener: () => Promise<(() => void) | undefined>;
 
   // Model Management & Routing
   models: ModelMetadata[];
@@ -161,8 +231,51 @@ interface AppStoreState {
     echoTailSuppressionMs?: number;
   }) => Promise<void>;
   clearConversationError: () => Promise<void>;
+  setVoiceAutoReply: (enabled: boolean) => Promise<void>;
   handleConversationTelemetry: (event: ConversationTelemetryEvent) => void;
   initConversationListener: () => Promise<(() => void) | undefined>;
+
+  // Productivity, Memory, Files & Windows Integration
+  tasks: AssistantTask[];
+  memories: MemoryEntry[];
+  approvedRoots: ApprovedRoot[];
+  actions: AssistantActionRecord[];
+  pendingConfirmations: PendingConfirmation[];
+  windowsOverview: WindowsSystemOverview | null;
+  appCatalog: AppCatalogEntry[];
+  volumeState: VolumeState | null;
+  fileSearchResults: FileSearchMatch[];
+  lastDocSummary: DocumentSummaryResult | null;
+  knowledgeSearchResult: KnowledgeSearchResult | null;
+  assistantBusy: boolean;
+  assistantError: string | null;
+  loadAssistantWorkspace: () => Promise<void>;
+  refreshWindowsOverview: () => Promise<void>;
+  refreshPendingConfirmations: () => Promise<void>;
+  resolveConfirmation: (approve: boolean, actionId?: string | null) => Promise<void>;
+  createTask: (
+    title: string,
+    opts?: { notes?: string; priority?: string; dueAt?: string | null }
+  ) => Promise<void>;
+  toggleTaskStatus: (task: AssistantTask) => Promise<void>;
+  deleteTask: (taskId: string) => Promise<void>;
+  addMemory: (
+    content: string,
+    opts?: { category?: string; title?: string; tags?: string }
+  ) => Promise<void>;
+  deleteMemory: (memoryId: string) => Promise<void>;
+  addApprovedRoot: (path: string, label?: string) => Promise<void>;
+  removeApprovedRoot: (rootId: string) => Promise<void>;
+  searchFiles: (query: string) => Promise<void>;
+  summarizeFile: (path: string) => Promise<void>;
+  openApprovedPath: (target: string) => Promise<void>;
+  launchApp: (appIdOrQuery: string) => Promise<void>;
+  controlVolume: (
+    action: 'get' | 'set' | 'up' | 'down' | 'mute' | 'unmute',
+    value?: number
+  ) => Promise<void>;
+  searchKnowledge: (query: string) => Promise<void>;
+  clearAssistantError: () => void;
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -194,6 +307,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     },
   ],
   isThinking: false,
+  streamingMessage: null,
+  streamingConversationId: null,
+
+  // Productivity & Windows Integration state
+  tasks: [],
+  memories: [],
+  approvedRoots: [],
+  actions: [],
+  pendingConfirmations: [],
+  windowsOverview: null,
+  appCatalog: [],
+  volumeState: null,
+  fileSearchResults: [],
+  lastDocSummary: null,
+  knowledgeSearchResult: null,
+  assistantBusy: false,
+  assistantError: null,
 
   // Models & Routing state
   models: [],
@@ -284,6 +414,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   selectConversation: async (conversationId: string) => {
     set({ activeConversationId: conversationId });
+    IpcClient.setActiveAssistantConversation(conversationId).catch(() => {});
     try {
       const messages = await IpcClient.getConversationMessages(conversationId);
       if (messages && messages.length > 0) {
@@ -364,22 +495,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       conversationId: convId,
       role: 'user',
       content: prompt,
+      source: 'chat',
       timestampUtc: new Date().toISOString(),
     };
 
     set((state) => ({
       messages: [...state.messages, userMsg],
       isThinking: true,
+      streamingMessage: '',
+      streamingConversationId: convId,
     }));
 
     try {
       const response = await IpcClient.sendAiPrompt(prompt, undefined, convId);
-      set((state) => ({
-        messages: [...state.messages, response],
-        isThinking: false,
-      }));
-      // Refresh conversations list to update message count and preview
+      set((state) => {
+        const exists = state.messages.some((m) => m.id === response.id);
+        return {
+          messages: exists ? state.messages : [...state.messages, response],
+          isThinking: false,
+          streamingMessage: null,
+          streamingConversationId: null,
+        };
+      });
       await get().loadConversations();
+      if (response.pendingConfirmation) {
+        await get().refreshPendingConfirmations();
+      }
+      if (response.actionExecuted) {
+        get().loadAssistantWorkspace().catch(() => {});
+      }
     } catch (err: unknown) {
       const errorMsg: ChatMessage = {
         id: `err-${Date.now()}`,
@@ -391,12 +535,39 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set((state) => ({
         messages: [...state.messages, errorMsg],
         isThinking: false,
+        streamingMessage: null,
+        streamingConversationId: null,
       }));
     }
   },
 
   stopGeneration: () => {
-    set({ isThinking: false });
+    set({ isThinking: false, streamingMessage: null, streamingConversationId: null });
+    IpcClient.cancelAiGeneration().catch(() => {});
+  },
+
+  handleAiStreamChunk: (chunk: AiStreamChunkEvent) => {
+    set((state) => {
+      if (!state.isThinking) return state;
+      if (
+        state.streamingConversationId &&
+        chunk.conversationId &&
+        state.streamingConversationId !== chunk.conversationId
+      ) {
+        return state;
+      }
+      return {
+        streamingMessage: (state.streamingMessage || '') + (chunk.delta || ''),
+      };
+    });
+  },
+
+  initAiStreamListener: async () => {
+    return acquireSharedListener('ai-stream-chunk', (listen) =>
+      listen<AiStreamChunkEvent>('ai-stream-chunk', (event) => {
+        get().handleAiStreamChunk(event.payload);
+      })
+    );
   },
 
   // --- Model Manager & Routing ---
@@ -550,18 +721,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   initVoiceListener: async () => {
-    if (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)) {
-      try {
-        const { listen } = await import('@tauri-apps/api/event');
-        const unlisten = await listen<VoiceTelemetryEvent>('voice-telemetry', (event) => {
-          get().handleVoiceTelemetry(event.payload);
-        });
-        return unlisten;
-      } catch (err) {
-        console.warn('Tauri event listen not available:', err);
-      }
-    }
-    return undefined;
+    return acquireSharedListener('voice-telemetry', (listen) =>
+      listen<VoiceTelemetryEvent>('voice-telemetry', (event) => {
+        get().handleVoiceTelemetry(event.payload);
+      })
+    );
   },
 
   // Offline Speech-to-Text (STT) Subsystem (Phase 3.3)
@@ -782,24 +946,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   clearTranscript: () => set({ lastTranscript: null, sttError: null }),
 
   initSttListeners: async () => {
-    if (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)) {
-      try {
-        const { listen } = await import('@tauri-apps/api/event');
-        const unlistenTel = await listen<SttTelemetryEvent>('stt-telemetry', (event) => {
-          get().handleSttTelemetry(event.payload);
-        });
-        const unlistenDl = await listen<SttDownloadProgress>('stt-download-progress', (event) => {
-          get().handleSttDownloadProgress(event.payload);
-        });
-        return () => {
-          unlistenTel();
-          unlistenDl();
-        };
-      } catch (err) {
-        console.warn('Tauri STT listeners not available:', err);
-      }
-    }
-    return undefined;
+    const u1 = await acquireSharedListener('stt-telemetry', (listen) =>
+      listen<SttTelemetryEvent>('stt-telemetry', (event) => {
+        get().handleSttTelemetry(event.payload);
+      })
+    );
+    const u2 = await acquireSharedListener('stt-download-progress', (listen) =>
+      listen<SttDownloadProgress>('stt-download-progress', (event) => {
+        get().handleSttDownloadProgress(event.payload);
+      })
+    );
+    if (!u1 && !u2) return undefined;
+    return () => {
+      u1?.();
+      u2?.();
+    };
   },
 
   loadTtsVoices: async () => {
@@ -952,18 +1113,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   initTtsListener: async () => {
-    if (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)) {
-      try {
-        const { listen } = await import('@tauri-apps/api/event');
-        const unlisten = await listen<TtsTelemetryEvent>('tts-telemetry', (event) => {
-          get().handleTtsTelemetry(event.payload);
-        });
-        return unlisten;
-      } catch (err) {
-        console.warn('Tauri TTS listener not available:', err);
-      }
-    }
-    return undefined;
+    return acquireSharedListener('tts-telemetry', (listen) =>
+      listen<TtsTelemetryEvent>('tts-telemetry', (event) => {
+        get().handleTtsTelemetry(event.payload);
+      })
+    );
   },
 
   startConversation: async (deviceName?: string) => {
@@ -1045,6 +1199,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  setVoiceAutoReply: async (enabled: boolean) => {
+    try {
+      const conversationStatus = await IpcClient.setVoiceAutoReply(enabled);
+      set({
+        conversationStatus,
+        conversationNotice: enabled
+          ? 'Automatic voice AI reply enabled'
+          : 'Voice AI reply paused (transcription only)',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ conversationNotice: msg });
+    }
+  },
+
   handleConversationTelemetry: (event: ConversationTelemetryEvent) => {
     switch (event.type) {
       case 'state_changed':
@@ -1075,10 +1244,64 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ? event.result.text
             : event.status.last_interruption_text ?? null,
           conversationNotice: event.was_interruption
-            ? 'Interrupted speech transcribed — Listening resumed'
-            : 'Speech transcribed — Listening resumed',
+            ? 'Interrupted speech transcribed — Generating reply'
+            : 'Speech transcribed — Generating reply',
         });
         break;
+      case 'assistant_reply_ready': {
+        const { transcript, reply, status } = event;
+        const ts = new Date().toISOString();
+        const userVoiceMsg: ChatMessage = {
+          id: reply.user_message_id || `usr-voice-${Date.now()}`,
+          conversationId: reply.conversation_id,
+          role: 'user',
+          content: transcript.text,
+          source: 'voice',
+          timestampUtc: transcript.timestamp_utc || ts,
+        };
+        const aiVoiceMsg: ChatMessage = {
+          id: reply.assistant_message_id || `ast-voice-${Date.now()}`,
+          conversationId: reply.conversation_id,
+          role: 'assistant',
+          content: reply.reply_text,
+          spokenSummary: reply.spoken_text,
+          actionExecuted: reply.action_executed ?? null,
+          source: 'voice',
+          timestampUtc: ts,
+          routing: {
+            provider: reply.provider_id || 'local_sidecar',
+            model: reply.model || 'local',
+            reason: reply.action_executed
+              ? `Executed local action (${reply.action_executed}) from voice command`
+              : 'Automatic voice conversation turn',
+            isLocal: reply.is_local,
+            privacyEnforced: reply.is_local,
+          },
+        };
+        set((state) => {
+          const next = [...state.messages];
+          if (!next.some((m) => m.id === userVoiceMsg.id)) {
+            next.push(userVoiceMsg);
+          }
+          if (!next.some((m) => m.id === aiVoiceMsg.id)) {
+            next.push(aiVoiceMsg);
+          }
+          return {
+            conversationStatus: status,
+            lastTranscript: transcript,
+            activeConversationId: state.activeConversationId ?? reply.conversation_id,
+            messages: next,
+            conversationNotice: reply.action_executed
+              ? `Action completed: ${reply.action_executed}`
+              : 'AI response ready',
+          };
+        });
+        if (reply.action_executed) {
+          get().loadAssistantWorkspace().catch(() => {});
+        }
+        get().refreshPendingConfirmations().catch(() => {});
+        break;
+      }
       case 'recovered':
         set({
           conversationStatus: event.status,
@@ -1095,20 +1318,242 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   initConversationListener: async () => {
-    if (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)) {
-      try {
-        const { listen } = await import('@tauri-apps/api/event');
-        const unlisten = await listen<ConversationTelemetryEvent>(
-          'conversation-telemetry',
-          (event) => {
-            get().handleConversationTelemetry(event.payload);
-          }
-        );
-        return unlisten;
-      } catch (err) {
-        console.warn('Tauri conversation listener not available:', err);
-      }
-    }
-    return undefined;
+    return acquireSharedListener('conversation-telemetry', (listen) =>
+      listen<ConversationTelemetryEvent>('conversation-telemetry', (event) => {
+        get().handleConversationTelemetry(event.payload);
+      })
+    );
   },
+
+  // --- Productivity, Memory, Files & Windows Integration ---
+
+  loadAssistantWorkspace: async () => {
+    set({ assistantBusy: true, assistantError: null });
+    const [tasksR, memR, rootsR, actR, pendingR, winR, appsR, volR] = await Promise.allSettled([
+      IpcClient.listTasks(),
+      IpcClient.listMemories(),
+      IpcClient.listApprovedRoots(),
+      IpcClient.listAssistantActions(30),
+      IpcClient.listPendingConfirmations(),
+      IpcClient.getWindowsOverview(),
+      IpcClient.listAppCatalog(),
+      IpcClient.controlVolume('get'),
+    ]);
+    set((state) => ({
+      tasks: tasksR.status === 'fulfilled' ? tasksR.value : state.tasks,
+      memories: memR.status === 'fulfilled' ? memR.value : state.memories,
+      approvedRoots: rootsR.status === 'fulfilled' ? rootsR.value : state.approvedRoots,
+      actions: actR.status === 'fulfilled' ? actR.value : state.actions,
+      pendingConfirmations:
+        pendingR.status === 'fulfilled' ? pendingR.value : state.pendingConfirmations,
+      windowsOverview: winR.status === 'fulfilled' ? winR.value : state.windowsOverview,
+      appCatalog: appsR.status === 'fulfilled' ? appsR.value : state.appCatalog,
+      volumeState: volR.status === 'fulfilled' ? volR.value : state.volumeState,
+      assistantBusy: false,
+    }));
+  },
+
+  refreshWindowsOverview: async () => {
+    try {
+      const windowsOverview = await IpcClient.getWindowsOverview();
+      set((state) => ({
+        windowsOverview,
+        volumeState:
+          windowsOverview.volume_percent !== null &&
+          windowsOverview.volume_percent !== undefined
+            ? {
+                percent: windowsOverview.volume_percent,
+                muted: Boolean(windowsOverview.volume_muted),
+                supported: true,
+              }
+            : state.volumeState,
+      }));
+    } catch (err) {
+      console.error('Failed refreshing Windows overview:', err);
+    }
+  },
+
+  refreshPendingConfirmations: async () => {
+    try {
+      const pendingConfirmations = await IpcClient.listPendingConfirmations();
+      set({ pendingConfirmations });
+    } catch (err) {
+      console.error('Failed refreshing pending confirmations:', err);
+    }
+  },
+
+  resolveConfirmation: async (approve: boolean, actionId?: string | null) => {
+    set({ assistantError: null });
+    try {
+      const record = await IpcClient.resolveConfirmation(approve, actionId);
+      set((state) => ({
+        pendingConfirmations: actionId
+          ? state.pendingConfirmations.filter((p) => p.action_id !== actionId)
+          : [],
+        actions: [record, ...state.actions],
+        messages: [
+          ...state.messages,
+          {
+            id: `conf-res-${Date.now()}`,
+            conversationId: state.activeConversationId || 'default',
+            role: 'system',
+            content: record.summary,
+            timestampUtc: new Date().toISOString(),
+          },
+        ],
+      }));
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  createTask: async (title, opts) => {
+    set({ assistantError: null });
+    try {
+      const created = await IpcClient.createTask(title, opts);
+      set((state) => ({ tasks: [created, ...state.tasks] }));
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+      throw err;
+    }
+  },
+
+  toggleTaskStatus: async (task) => {
+    const next = task.status === 'completed' ? 'pending' : 'completed';
+    try {
+      const updated = await IpcClient.updateTaskStatus(task.task_id, next);
+      set((state) => ({
+        tasks: state.tasks.map((t) => (t.task_id === updated.task_id ? updated : t)),
+      }));
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  deleteTask: async (taskId) => {
+    try {
+      await IpcClient.deleteTask(taskId);
+      set((state) => ({ tasks: state.tasks.filter((t) => t.task_id !== taskId) }));
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  addMemory: async (content, opts) => {
+    set({ assistantError: null });
+    try {
+      const created = await IpcClient.addMemory(content, opts);
+      set((state) => ({ memories: [created, ...state.memories] }));
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+      throw err;
+    }
+  },
+
+  deleteMemory: async (memoryId) => {
+    try {
+      await IpcClient.deleteMemory(memoryId);
+      set((state) => ({ memories: state.memories.filter((m) => m.memory_id !== memoryId) }));
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  addApprovedRoot: async (path, label) => {
+    set({ assistantError: null });
+    try {
+      const root = await IpcClient.addApprovedRoot(path, label);
+      set((state) => ({
+        approvedRoots: [root, ...state.approvedRoots.filter((r) => r.root_id !== root.root_id)],
+      }));
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+      throw err;
+    }
+  },
+
+  removeApprovedRoot: async (rootId) => {
+    try {
+      await IpcClient.removeApprovedRoot(rootId);
+      set((state) => ({
+        approvedRoots: state.approvedRoots.filter((r) => r.root_id !== rootId),
+      }));
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  searchFiles: async (query) => {
+    set({ assistantBusy: true, assistantError: null });
+    try {
+      const fileSearchResults = await IpcClient.searchApprovedFiles(query, 20);
+      set({ fileSearchResults, assistantBusy: false });
+    } catch (err) {
+      set({
+        assistantBusy: false,
+        assistantError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  summarizeFile: async (path) => {
+    set({ assistantBusy: true, assistantError: null });
+    try {
+      const lastDocSummary = await IpcClient.summarizeApprovedFile(path);
+      set({ lastDocSummary, assistantBusy: false });
+    } catch (err) {
+      set({
+        assistantBusy: false,
+        assistantError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  openApprovedPath: async (target) => {
+    set({ assistantError: null });
+    try {
+      await IpcClient.openApprovedPath(target);
+      const actions = await IpcClient.listAssistantActions(30);
+      set({ actions });
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  launchApp: async (appIdOrQuery) => {
+    set({ assistantError: null });
+    try {
+      await IpcClient.launchApp(appIdOrQuery);
+      const actions = await IpcClient.listAssistantActions(30);
+      set({ actions });
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  controlVolume: async (action, value) => {
+    set({ assistantError: null });
+    try {
+      const volumeState = await IpcClient.controlVolume(action, value);
+      set({ volumeState });
+      await get().refreshWindowsOverview();
+    } catch (err) {
+      set({ assistantError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  searchKnowledge: async (query) => {
+    set({ assistantBusy: true, assistantError: null });
+    try {
+      const knowledgeSearchResult = await IpcClient.searchKnowledge(query);
+      set({ knowledgeSearchResult, assistantBusy: false });
+    } catch (err) {
+      set({
+        assistantBusy: false,
+        assistantError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  clearAssistantError: () => set({ assistantError: null }),
 }));

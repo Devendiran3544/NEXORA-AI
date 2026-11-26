@@ -1,14 +1,23 @@
 import {
+  AppCatalogEntry,
   AppConfig,
+  ApprovedRoot,
+  AssistantActionRecord,
+  AssistantTask,
   AudioDeviceInfo,
   BargeInEnvironmentMode,
   ChatMessage,
   ConversationStatus,
   ConversationSummary,
   CredentialStatus,
+  DocumentSummaryResult,
+  FileSearchMatch,
   IpcResponse,
+  KnowledgeSearchResult,
+  MemoryEntry,
   ModelMetadata,
   ModuleSummary,
+  PendingConfirmation,
   ProviderHealth,
   ResourceSnapshot,
   RoutingMode,
@@ -26,6 +35,8 @@ import {
   TtsVoiceInfo,
   VoiceConfig,
   VoiceStatus,
+  VolumeState,
+  WindowsSystemOverview,
 } from '@nexora/shared-types';
 
 declare global {
@@ -357,6 +368,190 @@ export class IpcClient {
   public static async clearConversationError(): Promise<ConversationStatus> {
     return this.invoke<ConversationStatus>('conversation_clear_error');
   }
+
+  // --- Assistant Core, Streaming, Productivity & Windows Integration ---
+
+  public static async cancelAiGeneration(): Promise<boolean> {
+    return this.invoke<boolean>('cancel_ai_generation');
+  }
+
+  public static async setVoiceAutoReply(enabled: boolean): Promise<ConversationStatus> {
+    return this.invoke<ConversationStatus>('assistant_set_voice_auto_reply', { enabled });
+  }
+
+  public static async setActiveAssistantConversation(
+    conversationId?: string | null
+  ): Promise<ConversationStatus> {
+    return this.invoke<ConversationStatus>('assistant_set_active_conversation', {
+      conversationId: conversationId ?? null,
+    });
+  }
+
+  public static async listTasks(status?: string): Promise<AssistantTask[]> {
+    return this.invoke<AssistantTask[]>('assistant_list_tasks', { status: status ?? null });
+  }
+
+  public static async createTask(
+    title: string,
+    opts?: { notes?: string; priority?: string; dueAt?: string | null }
+  ): Promise<AssistantTask> {
+    return this.invoke<AssistantTask>('assistant_create_task', {
+      title,
+      notes: opts?.notes ?? null,
+      priority: opts?.priority ?? null,
+      dueAt: opts?.dueAt ?? null,
+    });
+  }
+
+  public static async updateTaskStatus(taskId: string, status: string): Promise<AssistantTask> {
+    return this.invoke<AssistantTask>('assistant_update_task_status', { taskId, status });
+  }
+
+  public static async deleteTask(taskId: string): Promise<void> {
+    return this.invoke<void>('assistant_delete_task', { taskId });
+  }
+
+  public static async listMemories(query?: string, limit?: number): Promise<MemoryEntry[]> {
+    return this.invoke<MemoryEntry[]>('assistant_list_memories', {
+      query: query ?? null,
+      limit: limit ?? null,
+    });
+  }
+
+  public static async addMemory(
+    content: string,
+    opts?: { category?: string; title?: string; tags?: string }
+  ): Promise<MemoryEntry> {
+    return this.invoke<MemoryEntry>('assistant_add_memory', {
+      category: opts?.category ?? null,
+      title: opts?.title ?? null,
+      content,
+      tags: opts?.tags ?? null,
+    });
+  }
+
+  public static async deleteMemory(memoryId: string): Promise<void> {
+    return this.invoke<void>('assistant_delete_memory', { memoryId });
+  }
+
+  public static async listApprovedRoots(): Promise<ApprovedRoot[]> {
+    return this.invoke<ApprovedRoot[]>('assistant_list_approved_roots');
+  }
+
+  public static async addApprovedRoot(path: string, label?: string): Promise<ApprovedRoot> {
+    return this.invoke<ApprovedRoot>('assistant_add_approved_root', {
+      path,
+      label: label ?? null,
+    });
+  }
+
+  public static async removeApprovedRoot(rootId: string): Promise<void> {
+    return this.invoke<void>('assistant_remove_approved_root', { rootId });
+  }
+
+  public static async searchApprovedFiles(
+    query: string,
+    limit?: number
+  ): Promise<FileSearchMatch[]> {
+    return this.invoke<FileSearchMatch[]>('assistant_search_files', {
+      query,
+      limit: limit ?? null,
+    });
+  }
+
+  public static async summarizeApprovedFile(path: string): Promise<DocumentSummaryResult> {
+    return this.invoke<DocumentSummaryResult>('assistant_summarize_file', { path });
+  }
+
+  public static async openApprovedPath(target: string): Promise<string> {
+    return this.invoke<string>('assistant_open_approved_path', { target });
+  }
+
+  public static async getWindowsOverview(): Promise<WindowsSystemOverview> {
+    return this.invoke<WindowsSystemOverview>('assistant_get_windows_overview');
+  }
+
+  public static async listAppCatalog(): Promise<AppCatalogEntry[]> {
+    return this.invoke<AppCatalogEntry[]>('assistant_list_app_catalog');
+  }
+
+  public static async launchApp(appIdOrQuery: string): Promise<AppCatalogEntry> {
+    return this.invoke<AppCatalogEntry>('assistant_launch_app', { appIdOrQuery });
+  }
+
+  public static async controlVolume(
+    action: 'get' | 'set' | 'up' | 'down' | 'mute' | 'unmute',
+    value?: number
+  ): Promise<VolumeState> {
+    return this.invoke<VolumeState>('assistant_control_volume', {
+      action,
+      value: value ?? null,
+    });
+  }
+
+  public static async listPendingConfirmations(): Promise<PendingConfirmation[]> {
+    return this.invoke<PendingConfirmation[]>('assistant_list_pending_confirmations');
+  }
+
+  public static async resolveConfirmation(
+    approve: boolean,
+    actionId?: string | null
+  ): Promise<AssistantActionRecord> {
+    return this.invoke<AssistantActionRecord>('assistant_resolve_confirmation', {
+      actionId: actionId ?? null,
+      approve,
+    });
+  }
+
+  public static async listAssistantActions(limit?: number): Promise<AssistantActionRecord[]> {
+    return this.invoke<AssistantActionRecord[]>('assistant_list_actions', {
+      limit: limit ?? null,
+    });
+  }
+
+  public static async searchKnowledge(query: string): Promise<KnowledgeSearchResult> {
+    return this.invoke<KnowledgeSearchResult>('assistant_search_knowledge', { query });
+  }
+
+  private static fallbackState: {
+    tasks: AssistantTask[];
+    memories: MemoryEntry[];
+    roots: ApprovedRoot[];
+    actions: AssistantActionRecord[];
+    pending: PendingConfirmation[];
+    volume: VolumeState;
+    autoVoiceReply: boolean;
+  } = {
+    tasks: [
+      {
+        task_id: 'tsk-sim-1',
+        title: 'Verify offline Whisper + Qwen2.5 latency budget',
+        notes: 'Keep Ryzen 3 3300U CPU threads <= 3.',
+        status: 'pending',
+        priority: 'high',
+        due_at: null,
+        source: 'assistant',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    memories: [
+      {
+        memory_id: 'mem-sim-1',
+        category: 'preference',
+        title: 'Offline privacy preference',
+        content: 'Prefer local offline execution when sensitive notes are queried.',
+        tags: 'privacy,offline',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    roots: [],
+    actions: [],
+    pending: [],
+    volume: { percent: 64, muted: false, supported: true },
+    autoVoiceReply: true,
+  };
 
   // --- Dev Fallback Simulation ---
 
@@ -1011,7 +1206,225 @@ export class IpcClient {
           last_error: null,
           listening_resumed: false,
           stt_timeout_ms: 20000,
+          auto_voice_reply: this.fallbackState.autoVoiceReply,
+          active_conversation_id: 'conv-default',
+          last_ai_reply: null,
+          voice_turn_count: 0,
         } as unknown as T;
+
+      case 'cancel_ai_generation':
+        return true as unknown as T;
+
+      case 'assistant_set_voice_auto_reply': {
+        this.fallbackState.autoVoiceReply = Boolean(args?.enabled ?? true);
+        return {
+          ...this.fallbackHandler<ConversationStatus>('conversation_get_status'),
+          auto_voice_reply: this.fallbackState.autoVoiceReply,
+        } as unknown as T;
+      }
+
+      case 'assistant_set_active_conversation':
+        return {
+          ...this.fallbackHandler<ConversationStatus>('conversation_get_status'),
+          active_conversation_id: (args?.conversationId as string | null) ?? null,
+        } as unknown as T;
+
+      case 'assistant_list_tasks': {
+        const filter = (args?.status as string | null)?.toLowerCase();
+        const items = filter
+          ? this.fallbackState.tasks.filter((t) => t.status === filter)
+          : this.fallbackState.tasks;
+        return [...items] as unknown as T;
+      }
+
+      case 'assistant_create_task': {
+        const now = new Date().toISOString();
+        const task: AssistantTask = {
+          task_id: 'tsk-' + Date.now(),
+          title: String(args?.title || ''),
+          notes: String(args?.notes || ''),
+          status: 'pending',
+          priority: String(args?.priority || 'normal'),
+          due_at: (args?.dueAt as string | null) ?? null,
+          source: 'ui',
+          created_at: now,
+          updated_at: now,
+        };
+        this.fallbackState.tasks.unshift(task);
+        return task as unknown as T;
+      }
+
+      case 'assistant_update_task_status': {
+        const id = String(args?.taskId || '');
+        const status = String(args?.status || 'completed');
+        const found = this.fallbackState.tasks.find((t) => t.task_id === id);
+        if (found) {
+          found.status = status;
+          found.updated_at = new Date().toISOString();
+          return { ...found } as unknown as T;
+        }
+        throw new Error(`[STORAGE_ERROR] Task ${id} not found`);
+      }
+
+      case 'assistant_delete_task': {
+        const id = String(args?.taskId || '');
+        this.fallbackState.tasks = this.fallbackState.tasks.filter((t) => t.task_id !== id);
+        return undefined as unknown as T;
+      }
+
+      case 'assistant_list_memories': {
+        const q = ((args?.query as string | null) || '').toLowerCase().trim();
+        const items = q
+          ? this.fallbackState.memories.filter(
+              (m) =>
+                m.title.toLowerCase().includes(q) ||
+                m.content.toLowerCase().includes(q) ||
+                m.tags.toLowerCase().includes(q)
+            )
+          : this.fallbackState.memories;
+        return [...items] as unknown as T;
+      }
+
+      case 'assistant_add_memory': {
+        const content = String(args?.content || '').trim();
+        const title = String(args?.title || content.slice(0, 60));
+        const now = new Date().toISOString();
+        const entry: MemoryEntry = {
+          memory_id: 'mem-' + Date.now(),
+          category: String(args?.category || 'note'),
+          title,
+          content,
+          tags: String(args?.tags || ''),
+          created_at: now,
+          updated_at: now,
+        };
+        this.fallbackState.memories.unshift(entry);
+        return entry as unknown as T;
+      }
+
+      case 'assistant_delete_memory': {
+        const id = String(args?.memoryId || '');
+        this.fallbackState.memories = this.fallbackState.memories.filter((m) => m.memory_id !== id);
+        return undefined as unknown as T;
+      }
+
+      case 'assistant_list_approved_roots':
+        return [...this.fallbackState.roots] as unknown as T;
+
+      case 'assistant_add_approved_root': {
+        const path = String(args?.path || '').trim();
+        const root: ApprovedRoot = {
+          root_id: 'rt-' + Date.now(),
+          path,
+          label: String(args?.label || path.split(/[\\/]/).pop() || 'Folder'),
+          added_at: new Date().toISOString(),
+        };
+        this.fallbackState.roots.unshift(root);
+        return root as unknown as T;
+      }
+
+      case 'assistant_remove_approved_root': {
+        const id = String(args?.rootId || '');
+        this.fallbackState.roots = this.fallbackState.roots.filter((r) => r.root_id !== id);
+        return undefined as unknown as T;
+      }
+
+      case 'assistant_search_files':
+        return [] as unknown as T;
+
+      case 'assistant_summarize_file':
+        return {
+          path: String(args?.path || ''),
+          file_name: String(args?.path || 'document.txt').split(/[\\/]/).pop() || 'document.txt',
+          size_bytes: 1280,
+          line_count: 32,
+          summary: 'Simulated offline document summary.',
+          preview: 'Document preview content...',
+          used_llm: false,
+        } as unknown as T;
+
+      case 'assistant_open_approved_path':
+        return String(args?.target || '') as unknown as T;
+
+      case 'assistant_get_windows_overview':
+        return {
+          os_name: 'Windows (x86_64)',
+          hostname: 'NEXORA-WIN11',
+          cpu_usage_pct: 11.4,
+          logical_processors: 4,
+          ram_total_mb: 9910,
+          ram_used_mb: 3420,
+          ram_free_mb: 6490,
+          ram_pressure_pct: 34.5,
+          uptime_seconds: 640,
+          system_drive_free_gb: 118.4,
+          system_drive_total_gb: 476.0,
+          volume_percent: this.fallbackState.volume.percent,
+          volume_muted: this.fallbackState.volume.muted,
+        } as unknown as T;
+
+      case 'assistant_list_app_catalog':
+        return [
+          { id: 'notepad', display_name: 'Notepad', aliases: ['notepad'], target: 'C:\\Windows\\System32\\notepad.exe', is_uri: false, available: true },
+          { id: 'calculator', display_name: 'Calculator', aliases: ['calc', 'calculator'], target: 'C:\\Windows\\System32\\calc.exe', is_uri: false, available: true },
+          { id: 'explorer', display_name: 'File Explorer', aliases: ['explorer', 'files'], target: 'C:\\Windows\\explorer.exe', is_uri: false, available: true },
+          { id: 'taskmgr', display_name: 'Task Manager', aliases: ['task manager'], target: 'C:\\Windows\\System32\\Taskmgr.exe', is_uri: false, available: true },
+          { id: 'settings', display_name: 'Windows Settings', aliases: ['settings'], target: 'ms-settings:', is_uri: true, available: true },
+        ] as unknown as T;
+
+      case 'assistant_launch_app': {
+        const q = String(args?.appIdOrQuery || 'notepad');
+        return {
+          id: q,
+          display_name: q.charAt(0).toUpperCase() + q.slice(1),
+          aliases: [q],
+          target: q,
+          is_uri: false,
+          available: true,
+        } as unknown as T;
+      }
+
+      case 'assistant_control_volume': {
+        const act = String(args?.action || 'get');
+        const val = Number(args?.value ?? 50);
+        if (act === 'set') this.fallbackState.volume.percent = Math.max(0, Math.min(100, val));
+        if (act === 'up') this.fallbackState.volume.percent = Math.min(100, this.fallbackState.volume.percent + (Number(args?.value ?? 10)));
+        if (act === 'down') this.fallbackState.volume.percent = Math.max(0, this.fallbackState.volume.percent - (Number(args?.value ?? 10)));
+        if (act === 'mute') this.fallbackState.volume.muted = true;
+        if (act === 'unmute') this.fallbackState.volume.muted = false;
+        return { ...this.fallbackState.volume } as unknown as T;
+      }
+
+      case 'assistant_list_pending_confirmations':
+        return [...this.fallbackState.pending] as unknown as T;
+
+      case 'assistant_resolve_confirmation': {
+        const approve = Boolean(args?.approve);
+        this.fallbackState.pending = [];
+        return {
+          action_id: String(args?.actionId || 'act-sim-' + Date.now()),
+          intent_kind: 'safe_system_op',
+          summary: approve ? 'Confirmed sensitive action' : 'Cancelled sensitive action',
+          status: approve ? 'completed' : 'cancelled',
+          detail_json: '{}',
+          requires_confirmation: true,
+          created_at: new Date().toISOString(),
+        } as unknown as T;
+      }
+
+      case 'assistant_list_actions':
+        return [...this.fallbackState.actions] as unknown as T;
+
+      case 'assistant_search_knowledge': {
+        const q = String(args?.query || '').toLowerCase();
+        return {
+          query: String(args?.query || ''),
+          memories: this.fallbackState.memories.filter((m) => m.content.toLowerCase().includes(q) || m.title.toLowerCase().includes(q)),
+          tasks: this.fallbackState.tasks.filter((t) => t.title.toLowerCase().includes(q)),
+          messages: [],
+          files: [],
+        } as unknown as T;
+      }
 
       default:
         return {} as T;

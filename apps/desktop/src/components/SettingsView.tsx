@@ -82,6 +82,7 @@ export const SettingsView: React.FC = () => {
     conversationStatus,
     refreshConversationStatus,
     updateBargeInConfig,
+    setVoiceAutoReply,
     initConversationListener,
   } = useAppStore();
 
@@ -1015,6 +1016,28 @@ export const SettingsView: React.FC = () => {
             className={`w-11 h-6 rounded-full transition-colors p-0.5 flex items-center ${
               conversationStatus?.barge_in_enabled ?? true
                 ? 'bg-amber-500 justify-end'
+                : 'bg-slate-700 justify-start'
+            }`}
+          >
+            <div className="w-4 h-4 rounded-full bg-white shadow-md" />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-200">Automatic AI Voice Reply (Phase 3.6)</p>
+            <p className="text-[11px] text-fluent-muted">
+              Automatically route transcribed voice turns into NEXORA AI &amp; speak replies offline while resuming listening.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setVoiceAutoReply(!(conversationStatus?.auto_voice_reply ?? true))
+            }
+            className={`w-11 h-6 rounded-full transition-colors p-0.5 flex items-center ${
+              conversationStatus?.auto_voice_reply ?? true
+                ? 'bg-cyan-500 justify-end'
                 : 'bg-slate-700 justify-start'
             }`}
           >

@@ -2,11 +2,30 @@ import React from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { ResourceMonitor } from './ResourceMonitor';
 import { ModuleCard } from './ModuleCard';
-import { Sparkles, ShieldCheck, ArrowRight } from 'lucide-react';
+import {
+  Sparkles,
+  ShieldCheck,
+  ArrowRight,
+  ShieldAlert,
+  Check,
+  X,
+  CheckSquare,
+  HardDrive,
+} from 'lucide-react';
 
 export const DashboardView: React.FC = () => {
-  const { modules, setActiveTab, sendMessage } = useAppStore();
+  const {
+    modules,
+    setActiveTab,
+    sendMessage,
+    pendingConfirmations,
+    resolveConfirmation,
+    tasks,
+    windowsOverview,
+  } = useAppStore();
   const [quickPrompt, setQuickPrompt] = React.useState('');
+
+  const pendingTasks = tasks.filter((t) => t.status === 'pending').length;
 
   const handleQuickSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -18,6 +37,44 @@ export const DashboardView: React.FC = () => {
 
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-6">
+      {pendingConfirmations.length > 0 && (
+        <div className="space-y-2">
+          {pendingConfirmations.map((conf) => (
+            <div
+              key={conf.action_id}
+              className="rounded-2xl p-4 bg-amber-500/10 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-start space-x-3">
+                <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-semibold text-amber-300 uppercase">
+                    Pending Confirmation ({conf.intent_kind})
+                  </div>
+                  <p className="text-sm text-slate-100">{conf.description}</p>
+                </div>
+              </div>
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={() => resolveConfirmation(true, conf.action_id)}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-semibold flex items-center space-x-1"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Confirm</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => resolveConfirmation(false, conf.action_id)}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-xs flex items-center space-x-1"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancel</span>
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       {/* Welcome Banner */}
       <div className="acrylic-card rounded-3xl p-6 border border-white/10 relative overflow-hidden bg-gradient-to-r from-blue-900/30 via-fluent-card to-slate-900/60">
         <div className="max-w-2xl space-y-2 relative z-10">
@@ -53,6 +110,51 @@ export const DashboardView: React.FC = () => {
 
       {/* Hardware Telemetry Section */}
       <ResourceMonitor />
+
+      {/* Productivity & Windows Quick Strip */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <button
+          type="button"
+          onClick={() => setActiveTab('workspace')}
+          className="text-left acrylic-card rounded-2xl p-4 border border-white/10 hover:border-blue-500/40 transition-colors flex items-center justify-between"
+        >
+          <div className="flex items-center space-x-3">
+            <div className="w-9 h-9 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400">
+              <CheckSquare className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-white">Tasks, Encrypted Memory & Docs</div>
+              <div className="text-xs text-fluent-muted">
+                {pendingTasks} active task{pendingTasks === 1 ? '' : 's'} • Offline knowledge search
+              </div>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('workspace')}
+          className="text-left acrylic-card rounded-2xl p-4 border border-white/10 hover:border-cyan-500/40 transition-colors flex items-center justify-between"
+        >
+          <div className="flex items-center space-x-3">
+            <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+              <HardDrive className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-white">Windows Controls & Telemetry</div>
+              <div className="text-xs text-fluent-muted">
+                {windowsOverview
+                  ? `C: ${windowsOverview.system_drive_free_gb.toFixed(1)} GB free • Vol ${
+                      windowsOverview.volume_percent ?? '--'
+                    }%`
+                  : 'Curated app launcher & master volume'}
+              </div>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-slate-400" />
+        </button>
+      </div>
 
       {/* Installed AI Modules */}
       <div className="space-y-3">

@@ -25,7 +25,9 @@ export const HudView: React.FC = () => {
   const {
     messages,
     isThinking,
+    streamingMessage,
     sendMessage,
+    stopGeneration,
     setUiMode,
     routingMode,
     isVoiceActive,
@@ -66,7 +68,10 @@ export const HudView: React.FC = () => {
     refreshConversationStatus,
     interruptConversation,
     clearConversationError,
+    setVoiceAutoReply,
     initConversationListener,
+    pendingConfirmations,
+    resolveConfirmation,
   } = useAppStore();
 
   const [input, setInput] = useState('');
@@ -144,6 +149,7 @@ export const HudView: React.FC = () => {
   const isConvInterrupted = convState === 'interrupted';
   const isConvRecovering = convState === 'recovering';
   const isConvProcessing = convState === 'processing_speech';
+  const isConvAiResponding = convState === 'ai_responding';
   const isListeningResumed = Boolean(conversationStatus?.listening_resumed && convState === 'listening');
 
   const ttsState = ttsStatus?.state || 'idle';
@@ -159,7 +165,7 @@ export const HudView: React.FC = () => {
   );
 
   const getVoiceStateLabel = () => {
-    if (isThinking) return 'AI SYNTHESIZING ON RYZEN 3 3300U...';
+    if (isThinking || isConvAiResponding) return 'AI THINKING // GENERATING ASSISTANT REPLY...';
     if (isConvInterrupted) return 'USER INTERRUPTION DETECTED // CANCELLING TTS...';
     if (isConvRecovering) return 'RECOVERING VOICE PIPELINE...';
     if (isConvProcessing || isTranscribing) {
@@ -242,6 +248,8 @@ export const HudView: React.FC = () => {
                       ? 'text-orange-300 font-bold'
                       : isConvProcessing
                       ? 'text-amber-200 font-bold'
+                      : isConvAiResponding
+                      ? 'text-cyan-300 font-bold animate-pulse'
                       : convState === 'speaking'
                       ? 'text-indigo-300 font-bold'
                       : convState === 'listening'
@@ -587,10 +595,55 @@ export const HudView: React.FC = () => {
               <p className="leading-relaxed">{msg.content}</p>
             </div>
           ))}
+          {isThinking && streamingMessage && (
+            <div className="p-3 rounded-xl border bg-black/60 border-cyan-500/40 text-cyan-100 mr-12">
+              <div className="text-[10px] text-cyan-400 font-bold mb-1 uppercase">
+                NEXORA CORE // STREAMING
+              </div>
+              <p className="leading-relaxed whitespace-pre-wrap">{streamingMessage}</p>
+            </div>
+          )}
         </div>
+
+        {/* Tactical Confirmation Gate */}
+        {pendingConfirmations.length > 0 && (
+          <div className="my-2 px-3 py-2 rounded-xl bg-amber-950/60 border border-amber-400/50 text-[11px] font-mono flex flex-wrap items-center justify-between gap-2 text-amber-200">
+            <span className="truncate">{pendingConfirmations[0].description}</span>
+            <div className="flex items-center space-x-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => resolveConfirmation(true, pendingConfirmations[0].action_id)}
+                className="px-2 py-0.5 rounded bg-amber-400 text-black font-bold hover:bg-amber-300"
+              >
+                CONFIRM
+              </button>
+              <button
+                type="button"
+                onClick={() => resolveConfirmation(false, pendingConfirmations[0].action_id)}
+                className="px-2 py-0.5 rounded bg-white/10 text-slate-200 hover:bg-white/20"
+              >
+                ABORT
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* HUD Command Console Input */}
         <form onSubmit={handleSubmit} className="pt-3 border-t border-cyan-500/20 flex items-center space-x-2">
+          <button
+            type="button"
+            onClick={() => setVoiceAutoReply(!(conversationStatus?.auto_voice_reply ?? true))}
+            className={`p-2.5 rounded-xl border transition-all flex items-center space-x-1 ${
+              (conversationStatus?.auto_voice_reply ?? true)
+                ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                : 'bg-slate-900/60 border-white/10 text-slate-400'
+            }`}
+            title="Toggle Automatic Voice AI Reply & TTS Playback"
+          >
+            <span className="text-[10px] font-mono uppercase">
+              {(conversationStatus?.auto_voice_reply ?? true) ? 'AUTO' : 'STT'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={handleConversationToggle}
@@ -657,14 +710,25 @@ export const HudView: React.FC = () => {
             className="flex-1 bg-black/60 border border-cyan-500/30 rounded-xl px-4 py-2.5 text-xs text-cyan-200 placeholder:text-cyan-800 focus:outline-none focus:border-cyan-400 font-mono tracking-wider"
           />
 
-          <button
-            type="submit"
-            disabled={isThinking || !input.trim()}
-            className="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-30 text-black px-4 py-2.5 rounded-xl text-xs font-mono font-bold flex items-center space-x-1.5 transition-all shadow-md shadow-cyan-500/30"
-          >
-            <span>EXEC</span>
-            <Send className="w-3.5 h-3.5" />
-          </button>
+          {isThinking ? (
+            <button
+              type="button"
+              onClick={stopGeneration}
+              className="bg-red-500 hover:bg-red-400 text-black px-4 py-2.5 rounded-xl text-xs font-mono font-bold flex items-center space-x-1.5 transition-all"
+            >
+              <Square className="w-3.5 h-3.5" />
+              <span>HALT</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim()}
+              className="bg-cyan-500 hover:bg-cyan-400 disabled:opacity-30 text-black px-4 py-2.5 rounded-xl text-xs font-mono font-bold flex items-center space-x-1.5 transition-all shadow-md shadow-cyan-500/30"
+            >
+              <span>EXEC</span>
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          )}
         </form>
       </div>
     </div>

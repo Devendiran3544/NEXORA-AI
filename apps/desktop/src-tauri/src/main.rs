@@ -5,6 +5,7 @@ mod commands;
 
 use commands::*;
 use nexora_ai::{AiOrchestrator, SidecarProcessManager};
+use nexora_assistant::AssistantCoordinator;
 use nexora_core::{CoreEngine, EventBus};
 use nexora_modules::{async_trait, ModuleManifest, ModuleRegistry, ModuleUiConfig, NexoraModule};
 use nexora_security::{AuditLogger, Capability, PermissionGuard};
@@ -130,6 +131,123 @@ impl NexoraModule for DigitalMemoryModule {
     }
 }
 
+struct WindowsAutomationModule {
+    manifest: ModuleManifest,
+}
+
+impl WindowsAutomationModule {
+    fn new() -> Self {
+        Self {
+            manifest: ModuleManifest {
+                id: "nexora.windows.automation".to_string(),
+                name: "Windows Automation".to_string(),
+                version: "1.0.0".to_string(),
+                description:
+                    "Curated Windows application launcher, audio volume control, and guarded OS actions."
+                        .to_string(),
+                author: "NEXORA Engineering".to_string(),
+                min_core_version: "0.1.0".to_string(),
+                required_capabilities: vec![
+                    Capability::DesktopAutomation,
+                    Capability::SystemTelemetryRead,
+                ],
+                ui: ModuleUiConfig {
+                    display_name: "Windows Automation".to_string(),
+                    icon_name: "Monitor".to_string(),
+                    route: "/modules/windows".to_string(),
+                    sidebar: false,
+                    has_settings: true,
+                },
+            },
+        }
+    }
+}
+
+#[async_trait]
+impl NexoraModule for WindowsAutomationModule {
+    fn id(&self) -> &str {
+        &self.manifest.id
+    }
+    fn manifest(&self) -> &ModuleManifest {
+        &self.manifest
+    }
+    async fn initialize(
+        &mut self,
+        _ctx: Arc<nexora_modules::ModuleContext>,
+    ) -> Result<(), nexora_modules::ModuleError> {
+        info!("Windows Automation module initialized.");
+        Ok(())
+    }
+    async fn start(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        info!("Windows Automation module started.");
+        Ok(())
+    }
+    async fn stop(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        info!("Windows Automation module stopped.");
+        Ok(())
+    }
+    async fn teardown(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        Ok(())
+    }
+}
+
+struct ProductivityTasksModule {
+    manifest: ModuleManifest,
+}
+
+impl ProductivityTasksModule {
+    fn new() -> Self {
+        Self {
+            manifest: ModuleManifest {
+                id: "nexora.productivity.tasks".to_string(),
+                name: "Productivity & Tasks".to_string(),
+                version: "1.0.0".to_string(),
+                description:
+                    "Encrypted local tasks, memories, approved folder search, and offline document summarization."
+                        .to_string(),
+                author: "NEXORA Engineering".to_string(),
+                min_core_version: "0.1.0".to_string(),
+                required_capabilities: vec![Capability::StorageRead, Capability::StorageWrite],
+                ui: ModuleUiConfig {
+                    display_name: "Productivity".to_string(),
+                    icon_name: "CheckSquare".to_string(),
+                    route: "/modules/productivity".to_string(),
+                    sidebar: false,
+                    has_settings: true,
+                },
+            },
+        }
+    }
+}
+
+#[async_trait]
+impl NexoraModule for ProductivityTasksModule {
+    fn id(&self) -> &str {
+        &self.manifest.id
+    }
+    fn manifest(&self) -> &ModuleManifest {
+        &self.manifest
+    }
+    async fn initialize(
+        &mut self,
+        _ctx: Arc<nexora_modules::ModuleContext>,
+    ) -> Result<(), nexora_modules::ModuleError> {
+        info!("Productivity & Tasks module initialized.");
+        Ok(())
+    }
+    async fn start(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        info!("Productivity & Tasks module started.");
+        Ok(())
+    }
+    async fn stop(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        info!("Productivity & Tasks module stopped.");
+        Ok(())
+    }
+    async fn teardown(&mut self) -> Result<(), nexora_modules::ModuleError> {
+        Ok(())
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
@@ -150,11 +268,13 @@ async fn main() {
     let permissions = Arc::new(PermissionGuard::default());
     let _ = permissions.grant("nexora.desktop", Capability::VoiceAudioIo);
     let _ = permissions.grant("nexora.desktop", Capability::AiInferenceLocal);
+    let _ = permissions.grant("nexora.desktop", Capability::DesktopAutomation);
     let audit = Arc::new(AuditLogger::new());
     let orchestrator = Arc::new(AiOrchestrator::new());
     orchestrator
         .resource_manager()
         .set_memory_ceiling(engine.config().memory_ceiling_mb);
+    let engine = Arc::new(Mutex::new(engine));
     let sidecar = Arc::new(SidecarProcessManager::new(
         8080,
         orchestrator.local_provider(),
@@ -176,6 +296,17 @@ async fn main() {
     ));
     conversation_manager.ensure_started().await;
 
+    let assistant = Arc::new(AssistantCoordinator::new(
+        engine.clone(),
+        storage.clone(),
+        orchestrator.clone(),
+        permissions.clone(),
+        audit.clone(),
+    ));
+    conversation_manager
+        .set_turn_responder(Some(assistant.clone()))
+        .await;
+
     let shutdown_voice = voice_manager.clone();
     let shutdown_stt = stt_manager.clone();
     let shutdown_tts = tts_manager.clone();
@@ -191,13 +322,21 @@ async fn main() {
         .register(Box::new(SystemIntelligenceModule::new()))
         .await;
     let _ = modules.register(Box::new(DigitalMemoryModule::new())).await;
+    let _ = modules
+        .register(Box::new(WindowsAutomationModule::new()))
+        .await;
+    let _ = modules
+        .register(Box::new(ProductivityTasksModule::new()))
+        .await;
 
     // Start default active modules
     let _ = modules.start_module("nexora.system.intelligence").await;
     let _ = modules.start_module("nexora.digital.memory").await;
+    let _ = modules.start_module("nexora.windows.automation").await;
+    let _ = modules.start_module("nexora.productivity.tasks").await;
 
     let app_state = AppState {
-        engine: Mutex::new(engine),
+        engine,
         storage,
         orchestrator,
         modules,
@@ -208,6 +347,8 @@ async fn main() {
         stt_manager,
         tts_manager,
         conversation_manager,
+        assistant,
+        ai_cancel_tx: Arc::new(Mutex::new(None)),
     };
 
     let app = tauri::Builder::default()
@@ -304,6 +445,30 @@ async fn main() {
             conversation_interrupt,
             conversation_update_barge_in_config,
             conversation_clear_error,
+            cancel_ai_generation,
+            assistant_set_voice_auto_reply,
+            assistant_set_active_conversation,
+            assistant_list_tasks,
+            assistant_create_task,
+            assistant_update_task_status,
+            assistant_delete_task,
+            assistant_list_memories,
+            assistant_add_memory,
+            assistant_delete_memory,
+            assistant_list_approved_roots,
+            assistant_add_approved_root,
+            assistant_remove_approved_root,
+            assistant_search_files,
+            assistant_summarize_file,
+            assistant_open_approved_path,
+            assistant_get_windows_overview,
+            assistant_list_app_catalog,
+            assistant_launch_app,
+            assistant_control_volume,
+            assistant_list_pending_confirmations,
+            assistant_resolve_confirmation,
+            assistant_list_actions,
+            assistant_search_knowledge,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building NEXORA AI desktop application");

@@ -21,12 +21,17 @@ import {
   Volume2,
   Pause,
   Play,
+  Mic,
+  Zap,
+  ShieldAlert,
+  X,
 } from 'lucide-react';
 
 export const ChatView: React.FC = () => {
   const {
     messages,
     isThinking,
+    streamingMessage,
     sendMessage,
     stopGeneration,
     conversations,
@@ -45,7 +50,12 @@ export const ChatView: React.FC = () => {
     pauseSpeech,
     resumeSpeech,
     refreshTtsStatus,
-    initTtsListener,
+    conversationStatus,
+    startConversation,
+    stopConversation,
+    setVoiceAutoReply,
+    pendingConfirmations,
+    resolveConfirmation,
   } = useAppStore();
 
   const [input, setInput] = useState('');
@@ -57,13 +67,7 @@ export const ChatView: React.FC = () => {
   useEffect(() => {
     loadConversations();
     refreshTtsStatus();
-    const cleanupTts = initTtsListener();
-    return () => {
-      cleanupTts.then((unlisten) => {
-        if (unlisten) unlisten();
-      });
-    };
-  }, [loadConversations, refreshTtsStatus, initTtsListener]);
+  }, [loadConversations, refreshTtsStatus]);
 
   const activeConv = conversations.find((c) => c.conversation_id === activeConversationId);
 
@@ -208,7 +212,37 @@ export const ChatView: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2.5 flex-wrap gap-y-1">
+            <button
+              type="button"
+              onClick={() =>
+                conversationStatus?.is_active ? stopConversation() : startConversation()
+              }
+              className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                conversationStatus?.is_active
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+              }`}
+              title="Toggle hands-free continuous voice conversation"
+            >
+              <Mic className="w-3 h-3" />
+              <span>{conversationStatus?.is_active ? 'Voice Loop ON' : 'Voice Loop'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setVoiceAutoReply(!(conversationStatus?.auto_voice_reply ?? true))}
+              className={`flex items-center space-x-1 px-2 py-1 rounded-full text-[10px] border transition-colors ${
+                (conversationStatus?.auto_voice_reply ?? true)
+                  ? 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
+                  : 'bg-white/5 border-white/10 text-slate-400'
+              }`}
+              title="Automatically send transcribed voice to AI and speak reply"
+            >
+              <Zap className="w-3 h-3" />
+              <span>{(conversationStatus?.auto_voice_reply ?? true) ? 'Auto-Reply' : 'Dictate Only'}</span>
+            </button>
+
             {(ttsStatus?.state === 'speaking' ||
               ttsStatus?.state === 'synthesizing' ||
               ttsStatus?.state === 'paused') && (
@@ -343,6 +377,19 @@ export const ChatView: React.FC = () => {
                   {/* Metadata, Routing Telemetry & Manual Offline Read-Aloud */}
                   <div className="mt-2.5 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
                     <div className="flex flex-wrap items-center gap-3">
+                      {msg.source === 'voice' && (
+                        <span className="flex items-center space-x-1 text-cyan-300 font-mono">
+                          <Mic className="w-3 h-3" />
+                          <span>Voice</span>
+                        </span>
+                      )}
+
+                      {!isUser && msg.actionExecuted && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono">
+                          {msg.actionExecuted}
+                        </span>
+                      )}
+
                       {!isUser && routing && (
                         <span
                           className={`flex items-center space-x-1 font-medium ${
@@ -394,14 +441,56 @@ export const ChatView: React.FC = () => {
           })}
 
           {isThinking && (
-            <div className="flex items-center space-x-3 text-xs text-cyan-400 animate-pulse">
-              <div className="w-8 h-8 rounded-xl bg-fluent-surface border border-white/10 flex items-center justify-center">
-                <Sparkles className="w-4 h-4" />
+            <div className="flex items-start space-x-3">
+              <div className="w-8 h-8 rounded-xl bg-fluent-surface text-cyan-400 border border-white/10 flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4 animate-pulse" />
               </div>
-              <span>NEXORA AI is formulating response on local thread pool...</span>
+              <div className="max-w-[78%] rounded-2xl rounded-tl-none px-4 py-3 text-sm bg-fluent-card border border-cyan-500/30 text-slate-200 space-y-1">
+                <div className="text-[10px] font-mono text-cyan-400">
+                  {streamingMessage ? 'Streaming response...' : 'Formulating response...'}
+                </div>
+                {streamingMessage && (
+                  <p className="whitespace-pre-wrap leading-relaxed">{streamingMessage}</p>
+                )}
+              </div>
             </div>
           )}
         </div>
+
+        {/* Sensitive Action Confirmation Prompt */}
+        {pendingConfirmations.length > 0 && (
+          <div className="px-4 py-2.5 border-t border-amber-500/30 bg-amber-500/10 space-y-2">
+            {pendingConfirmations.map((conf) => (
+              <div
+                key={conf.action_id}
+                className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center space-x-2 text-amber-200">
+                  <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>{conf.description}</span>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => resolveConfirmation(true, conf.action_id)}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-semibold flex items-center space-x-1"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>Confirm</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => resolveConfirmation(false, conf.action_id)}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center space-x-1"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Cancel</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Prompt Input Form */}
         <div className="p-4 border-t border-white/5 bg-fluent-card/40">

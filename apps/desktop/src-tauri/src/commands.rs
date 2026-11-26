@@ -1,11 +1,22 @@
 use nexora_ai::{
-    AiOrchestrator, ChatMessage, CompletionRequest, ContextManager, ExportFormat, ModelMetadata,
-    ProviderHealth, ResourceSnapshot, RoutingMode, SidecarProcessManager, StorageUsageReport,
+    AiOrchestrator, ContextManager, ExportFormat, ModelMetadata, ProviderHealth, ResourceSnapshot,
+    RoutingMode, SidecarProcessManager, StorageUsageReport, StreamChunk,
+};
+use nexora_assistant::{
+    collect_windows_system_overview, control_master_volume, curated_app_catalog,
+    launch_resolved_app, open_verified_local_path, resolve_curated_app, search_approved_files,
+    search_local_knowledge, summarize_approved_document, validate_path_in_approved_roots,
+    AppCatalogEntry, AssistantCoordinator, DocumentSummaryResult, FileSearchMatch,
+    KnowledgeSearchResult, PendingConfirmation, VolumeOperation, VolumeState,
+    WindowsSystemOverview,
 };
 use nexora_core::{AppConfig, CoreEngine, HardwareWatchdog, SystemHealth};
 use nexora_modules::{ModuleRegistry, ModuleSummary};
 use nexora_security::{AuditLogger, Capability, CredentialVault, InputValidator, PermissionGuard};
-use nexora_storage::{ConversationSummary, NewMessage, StorageEngine};
+use nexora_storage::{
+    ApprovedRoot, AssistantActionRecord, AssistantTask, ConversationSummary, MemoryEntry,
+    StorageEngine,
+};
 use nexora_voice::{
     AudioDeviceInfo, AudioUtterance, BargeInConfig, BargeInEnvironmentMode, ConversationManager,
     ConversationStatus, SttConfig, SttDownloadProgress, SttLanguage, SttManager, SttModelMetadata,
@@ -15,7 +26,7 @@ use nexora_voice::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::{Emitter, State};
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, watch, Mutex};
 
 #[derive(Serialize, Deserialize)]
 pub struct IpcResponse<T> {
@@ -32,7 +43,7 @@ pub struct IpcError {
 }
 
 pub struct AppState {
-    pub engine: Mutex<CoreEngine>,
+    pub engine: Arc<Mutex<CoreEngine>>,
     pub storage: Arc<StorageEngine>,
     pub orchestrator: Arc<AiOrchestrator>,
     pub modules: Arc<ModuleRegistry>,
@@ -43,6 +54,8 @@ pub struct AppState {
     pub stt_manager: Arc<SttManager>,
     pub tts_manager: Arc<TtsManager>,
     pub conversation_manager: Arc<ConversationManager>,
+    pub assistant: Arc<AssistantCoordinator>,
+    pub ai_cancel_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
 }
 
 // ============================================================================
@@ -282,132 +295,104 @@ pub async fn check_credential_status(
 
 #[tauri::command]
 pub async fn send_ai_prompt(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     prompt: String,
     model: Option<String>,
     conversation_id: Option<String>,
 ) -> Result<IpcResponse<serde_json::Value>, String> {
-    if let Err(err) = state
-        .permissions
-        .check("nexora.core", Capability::AiInferenceLocal)
-    {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::AiInferenceLocal) {
         return Ok(IpcResponse {
             success: false,
             data: None,
-            error: Some(IpcError {
-                code: "PERMISSION_DENIED".to_string(),
-                message: err.to_string(),
-                details: None,
-            }),
+            error: Some(err),
         });
     }
 
     if let Err(err) = InputValidator::validate_prompt(&prompt) {
-        return Ok(IpcResponse {
-            success: false,
-            data: None,
-            error: Some(IpcError {
-                code: "INPUT_VALIDATION_ERROR".to_string(),
-                message: err.to_string(),
-                details: None,
-            }),
-        });
+        return Ok(ipc_err("INPUT_VALIDATION_ERROR", err.to_string()));
     }
 
-    let conv_id = conversation_id.unwrap_or_else(|| "default-conv".to_string());
+    let conv_id = conversation_id
+        .clone()
+        .unwrap_or_else(|| "default-conv".to_string());
+    state
+        .conversation_manager
+        .set_active_conversation_id(Some(conv_id.clone()))
+        .await;
 
-    // 1. Persist user prompt in encrypted local SQLite database
-    let user_msg_id = format!("usr-{}", uuid::Uuid::new_v4());
-    let _ = state.storage.insert_message(&NewMessage {
-        message_id: &user_msg_id,
-        conversation_id: &conv_id,
-        sender_type: "user",
-        plaintext_content: &prompt,
-        tokens_in: prompt.len() as i64 / 4,
-        tokens_out: 0,
-        latency_ms: 0,
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    {
+        let mut active = state.ai_cancel_tx.lock().await;
+        if let Some(prev) = active.take() {
+            let _ = prev.send(true);
+        }
+        *active = Some(cancel_tx);
+    }
+
+    let (stream_tx, mut stream_rx) = mpsc::channel::<StreamChunk>(64);
+    let stream_app = app.clone();
+    let stream_conv = conv_id.clone();
+    let stream_task = tokio::spawn(async move {
+        while let Some(chunk) = stream_rx.recv().await {
+            let _ = stream_app.emit(
+                "ai-stream-chunk",
+                serde_json::json!({
+                    "conversationId": stream_conv,
+                    "chunkId": chunk.chunk_id,
+                    "delta": chunk.delta,
+                    "isFinal": chunk.is_final,
+                    "finishReason": chunk.finish_reason,
+                }),
+            );
+        }
     });
 
-    // 2. Fetch history and build sliding context window
-    let history = state.storage.read_messages(&conv_id).unwrap_or_default();
-    let chat_messages: Vec<ChatMessage> = history
-        .into_iter()
-        .map(|(_, sender, content)| ChatMessage {
-            role: sender,
-            content,
-        })
-        .collect();
+    let res = state
+        .assistant
+        .execute_turn(
+            &prompt,
+            model.as_deref(),
+            Some(&conv_id),
+            "chat",
+            Some(stream_tx),
+            Some(cancel_rx),
+        )
+        .await;
 
-    let fitted_messages =
-        ContextManager::fit_context(&chat_messages, 4096, 512).unwrap_or(chat_messages);
-
-    let request = CompletionRequest {
-        model: model.unwrap_or_else(|| "default".to_string()),
-        messages: fitted_messages,
-        temperature: Some(0.7),
-        max_tokens: Some(512),
-        stream: false,
-    };
-
-    let engine = state.engine.lock().await;
-    let offline_only = engine.config().offline_only_mode;
-    drop(engine);
-
-    // Get hardware telemetry for dynamic resource routing
-    let (ram_free_mb, cpu_pct) = match HardwareWatchdog::snapshot(2, true) {
-        Ok(h) => (h.memory.free_mb as usize, h.cpu.usage_pct),
-        Err(_) => (4000, 10.0),
-    };
-
-    match state
-        .orchestrator
-        .execute_routed_completion(request, offline_only, true, ram_free_mb, cpu_pct)
-        .await
     {
-        Ok((resp, decision)) => {
-            let ast_msg_id = format!("ast-{}", uuid::Uuid::new_v4());
+        let mut active = state.ai_cancel_tx.lock().await;
+        *active = None;
+    }
+    let _ = stream_task.await;
 
-            // Persist assistant response in encrypted vault
-            let _ = state.storage.insert_message(&NewMessage {
-                message_id: &ast_msg_id,
-                conversation_id: &conv_id,
-                sender_type: "assistant",
-                plaintext_content: &resp.content,
-                tokens_in: resp.prompt_tokens as i64,
-                tokens_out: resp.completion_tokens as i64,
-                latency_ms: resp.latency_ms as i64,
+    match res {
+        Ok(turn) => {
+            let routing_json = turn.routing.as_ref().map(|r| {
+                serde_json::json!({
+                    "provider": r.selected_provider_id,
+                    "model": r.model,
+                    "reason": r.reason,
+                    "isLocal": r.is_local,
+                    "privacyEnforced": r.privacy_enforced
+                })
             });
 
-            let _ = state.audit.record(
-                "NEXORA_CORE",
-                "AI_INFERENCE",
-                &format!(
-                    "provider:{}|model:{}",
-                    decision.selected_provider_id, resp.model
-                ),
-                "SUCCESS",
-                &format!(
-                    "{{\"latency_ms\":{},\"tokens\":{},\"is_local\":{}}}",
-                    resp.latency_ms, resp.completion_tokens, decision.is_local
-                ),
-            );
-
             let val = serde_json::json!({
-                "id": ast_msg_id,
-                "conversationId": conv_id,
-                "role": "assistant",
-                "content": resp.content,
-                "timestampUtc": chrono::Utc::now().to_rfc3339(),
-                "tokensIn": resp.prompt_tokens,
-                "tokensOut": resp.completion_tokens,
-                "latencyMs": resp.latency_ms,
-                "routing": {
-                    "provider": decision.selected_provider_id,
-                    "model": decision.model,
-                    "reason": decision.reason,
-                    "isLocal": decision.is_local,
-                    "privacyEnforced": decision.privacy_enforced
-                }
+                "id": turn.assistant_message_id,
+                "userMessageId": turn.user_message_id,
+                "conversationId": turn.conversation_id,
+                "role": turn.role,
+                "content": turn.content,
+                "spokenSummary": turn.spoken_summary,
+                "timestampUtc": turn.timestamp_utc,
+                "tokensIn": turn.tokens_in,
+                "tokensOut": turn.tokens_out,
+                "latencyMs": turn.latency_ms,
+                "intent": turn.intent,
+                "actionExecuted": turn.action_executed,
+                "pendingConfirmation": turn.pending_confirmation,
+                "routing": routing_json
             });
 
             Ok(IpcResponse {
@@ -416,15 +401,7 @@ pub async fn send_ai_prompt(
                 error: None,
             })
         }
-        Err(err) => Ok(IpcResponse {
-            success: false,
-            data: None,
-            error: Some(IpcError {
-                code: "INFERENCE_ERROR".to_string(),
-                message: err.to_string(),
-                details: None,
-            }),
-        }),
+        Err(err) => Ok(ipc_err("INFERENCE_ERROR", err.to_string())),
     }
 }
 
@@ -1863,4 +1840,678 @@ pub async fn conversation_clear_error(
         data: Some(status),
         error: None,
     })
+}
+
+// ============================================================================
+// Assistant Core, Productivity & Windows Capability Commands
+// ============================================================================
+
+fn check_permission(state: &AppState, subject: &str, cap: Capability) -> Result<(), IpcError> {
+    state
+        .permissions
+        .check(subject, cap)
+        .map_err(|err| IpcError {
+            code: "PERMISSION_DENIED".to_string(),
+            message: err.to_string(),
+            details: None,
+        })
+}
+
+fn ipc_err<T>(code: &str, message: impl Into<String>) -> IpcResponse<T> {
+    IpcResponse {
+        success: false,
+        data: None,
+        error: Some(IpcError {
+            code: code.to_string(),
+            message: message.into(),
+            details: None,
+        }),
+    }
+}
+
+fn ipc_ok<T>(data: T) -> IpcResponse<T> {
+    IpcResponse {
+        success: true,
+        data: Some(data),
+        error: None,
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_ai_generation(state: State<'_, AppState>) -> Result<IpcResponse<bool>, String> {
+    let cancelled = if let Some(tx) = state.ai_cancel_tx.lock().await.take() {
+        let _ = tx.send(true);
+        true
+    } else {
+        false
+    };
+    Ok(ipc_ok(cancelled))
+}
+
+#[tauri::command]
+pub async fn assistant_set_voice_auto_reply(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<IpcResponse<ConversationStatus>, String> {
+    if let Err(err) = check_permission(&state, "nexora.desktop", Capability::VoiceAudioIo) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    state.conversation_manager.set_auto_voice_reply(enabled);
+    let status = state.conversation_manager.status().await;
+    Ok(ipc_ok(status))
+}
+
+#[tauri::command]
+pub async fn assistant_set_active_conversation(
+    state: State<'_, AppState>,
+    conversation_id: Option<String>,
+) -> Result<IpcResponse<ConversationStatus>, String> {
+    state
+        .conversation_manager
+        .set_active_conversation_id(conversation_id)
+        .await;
+    let status = state.conversation_manager.status().await;
+    Ok(ipc_ok(status))
+}
+
+#[tauri::command]
+pub async fn assistant_list_tasks(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<IpcResponse<Vec<AssistantTask>>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageRead) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    match state.storage.list_tasks(status.as_deref()) {
+        Ok(list) => Ok(ipc_ok(list)),
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_create_task(
+    state: State<'_, AppState>,
+    title: String,
+    notes: Option<String>,
+    priority: Option<String>,
+    due_at: Option<String>,
+) -> Result<IpcResponse<AssistantTask>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageWrite) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    if let Err(e) = InputValidator::validate_prompt(&title) {
+        return Ok(ipc_err("VALIDATION_ERROR", e.to_string()));
+    }
+    match state.storage.create_task(
+        &title,
+        notes.as_deref().unwrap_or(""),
+        priority.as_deref().unwrap_or("normal"),
+        due_at.as_deref(),
+        "ui",
+    ) {
+        Ok(task) => {
+            let _ =
+                state
+                    .audit
+                    .record("DESKTOP_UI", "TASK_CREATED", &task.task_id, "SUCCESS", "{}");
+            let _ = state.storage.record_assistant_action(
+                "create_task",
+                &format!("Created task '{}'", task.title),
+                "completed",
+                "{}",
+                false,
+            );
+            Ok(ipc_ok(task))
+        }
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_update_task_status(
+    state: State<'_, AppState>,
+    task_id: String,
+    status: String,
+) -> Result<IpcResponse<AssistantTask>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageWrite) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    match state.storage.update_task_status(&task_id, &status) {
+        Ok(task) => {
+            let _ = state.storage.record_assistant_action(
+                "update_task",
+                &format!("Marked task '{}' as {}", task.title, task.status),
+                "completed",
+                "{}",
+                false,
+            );
+            Ok(ipc_ok(task))
+        }
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_delete_task(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<IpcResponse<()>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageWrite) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    match state.storage.delete_task(&task_id) {
+        Ok(_) => Ok(ipc_ok(())),
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_list_memories(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<IpcResponse<Vec<MemoryEntry>>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageRead) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    match state
+        .storage
+        .list_memories(query.as_deref(), limit.unwrap_or(50))
+    {
+        Ok(list) => Ok(ipc_ok(list)),
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_add_memory(
+    state: State<'_, AppState>,
+    category: Option<String>,
+    title: Option<String>,
+    content: String,
+    tags: Option<String>,
+) -> Result<IpcResponse<MemoryEntry>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageWrite) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    if let Err(e) = InputValidator::validate_prompt(&content) {
+        return Ok(ipc_err("VALIDATION_ERROR", e.to_string()));
+    }
+    match state.storage.upsert_memory(
+        category.as_deref().unwrap_or("note"),
+        title.as_deref().unwrap_or(""),
+        &content,
+        tags.as_deref().unwrap_or(""),
+    ) {
+        Ok(mem) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "MEMORY_UPSERT",
+                &mem.memory_id,
+                "SUCCESS",
+                "{}",
+            );
+            let _ = state.storage.record_assistant_action(
+                "remember_fact",
+                &format!("Saved encrypted memory '{}'", mem.title),
+                "completed",
+                "{}",
+                false,
+            );
+            Ok(ipc_ok(mem))
+        }
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_delete_memory(
+    state: State<'_, AppState>,
+    memory_id: String,
+) -> Result<IpcResponse<()>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageWrite) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    match state.storage.delete_memory(&memory_id) {
+        Ok(_) => Ok(ipc_ok(())),
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_list_approved_roots(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<ApprovedRoot>>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageRead) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    match state.storage.list_approved_roots() {
+        Ok(roots) => Ok(ipc_ok(roots)),
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_add_approved_root(
+    state: State<'_, AppState>,
+    path: String,
+    label: Option<String>,
+) -> Result<IpcResponse<ApprovedRoot>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageWrite) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    let clean = path.trim().trim_matches('"');
+    if let Err(e) = InputValidator::sanitize_path_traversal(clean) {
+        return Ok(ipc_err("SECURITY_VIOLATION", e.to_string()));
+    }
+    let canon = match std::fs::canonicalize(clean) {
+        Ok(p) if p.is_dir() => p,
+        Ok(_) => {
+            return Ok(ipc_err(
+                "VALIDATION_ERROR",
+                "Approved folder path must reference an existing directory.",
+            ))
+        }
+        Err(e) => {
+            return Ok(ipc_err(
+                "NOT_FOUND",
+                format!("Directory could not be resolved: {}", e),
+            ))
+        }
+    };
+    let canon_str = canon.to_string_lossy().to_string();
+    let derived_label = label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| canon.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "Folder".to_string());
+
+    match state.storage.add_approved_root(&canon_str, &derived_label) {
+        Ok(root) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "APPROVED_ROOT_ADDED",
+                &root.label,
+                "SUCCESS",
+                "{}",
+            );
+            Ok(ipc_ok(root))
+        }
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_remove_approved_root(
+    state: State<'_, AppState>,
+    root_id: String,
+) -> Result<IpcResponse<()>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageWrite) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    match state.storage.remove_approved_root(&root_id) {
+        Ok(_) => Ok(ipc_ok(())),
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_search_files(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<IpcResponse<Vec<FileSearchMatch>>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageRead) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    if let Err(err) = check_permission(&state, "nexora.desktop", Capability::DesktopAutomation) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    let roots = state.storage.list_approved_roots().unwrap_or_default();
+    let cap = limit.unwrap_or(20).clamp(1, 50);
+    match tokio::task::spawn_blocking(move || search_approved_files(&query, &roots, cap)).await {
+        Ok(matches) => Ok(ipc_ok(matches)),
+        Err(e) => Ok(ipc_err("TASK_JOIN_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_summarize_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<IpcResponse<DocumentSummaryResult>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageRead) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::AiInferenceLocal) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    let roots = state.storage.list_approved_roots().unwrap_or_default();
+    let offline_only = state.engine.lock().await.config().offline_only_mode;
+    match summarize_approved_document(&path, &roots, &state.orchestrator, offline_only).await {
+        Ok(summary) => {
+            let _ = state.storage.record_assistant_action(
+                "summarize_file",
+                &format!("Summarized '{}'", summary.file_name),
+                "completed",
+                "{}",
+                false,
+            );
+            Ok(ipc_ok(summary))
+        }
+        Err(e) => Ok(ipc_err("DOCUMENT_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_open_approved_path(
+    state: State<'_, AppState>,
+    target: String,
+) -> Result<IpcResponse<String>, String> {
+    if let Err(err) = check_permission(&state, "nexora.desktop", Capability::DesktopAutomation) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    let roots = state.storage.list_approved_roots().unwrap_or_default();
+    let (canon, _root) = match validate_path_in_approved_roots(&target, &roots) {
+        Ok(ok) => ok,
+        Err(e) => return Ok(ipc_err("SECURITY_VIOLATION", e.to_string())),
+    };
+    let canon_str = canon.to_string_lossy().to_string();
+    match tokio::task::spawn_blocking(move || open_verified_local_path(&canon)).await {
+        Ok(Ok(())) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "OPEN_APPROVED_PATH",
+                &canon_str,
+                "SUCCESS",
+                "{}",
+            );
+            let _ = state.storage.record_assistant_action(
+                "open_approved_path",
+                &format!("Opened verified path '{}'", canon_str),
+                "completed",
+                "{}",
+                false,
+            );
+            Ok(ipc_ok(canon_str))
+        }
+        Ok(Err(e)) => Ok(ipc_err("WINDOWS_OPEN_ERROR", e.to_string())),
+        Err(e) => Ok(ipc_err("TASK_JOIN_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_get_windows_overview(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<WindowsSystemOverview>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::SystemTelemetryRead) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    let active_count = state
+        .modules
+        .list_modules()
+        .await
+        .into_iter()
+        .filter(|m| m.state == nexora_modules::ModuleState::Active)
+        .count();
+
+    match tokio::task::spawn_blocking(move || collect_windows_system_overview(active_count, true))
+        .await
+    {
+        Ok(Ok(overview)) => Ok(ipc_ok(overview)),
+        Ok(Err(e)) => Ok(ipc_err("TELEMETRY_ERROR", e.to_string())),
+        Err(e) => Ok(ipc_err("TASK_JOIN_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_list_app_catalog(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<AppCatalogEntry>>, String> {
+    if let Err(err) = check_permission(&state, "nexora.desktop", Capability::DesktopAutomation) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    Ok(ipc_ok(curated_app_catalog()))
+}
+
+#[tauri::command]
+pub async fn assistant_launch_app(
+    state: State<'_, AppState>,
+    app_id_or_query: String,
+) -> Result<IpcResponse<AppCatalogEntry>, String> {
+    if let Err(err) = check_permission(&state, "nexora.desktop", Capability::DesktopAutomation) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    let entry = match resolve_curated_app(&app_id_or_query) {
+        Ok(e) => e,
+        Err(e) => return Ok(ipc_err("APP_ALLOWLIST_ERROR", e.to_string())),
+    };
+    let entry_clone = entry.clone();
+    match tokio::task::spawn_blocking(move || launch_resolved_app(&entry_clone)).await {
+        Ok(Ok(())) => {
+            let _ = state.audit.record(
+                "DESKTOP_UI",
+                "LAUNCH_CURATED_APP",
+                &entry.id,
+                "SUCCESS",
+                "{}",
+            );
+            let _ = state.storage.record_assistant_action(
+                "launch_app",
+                &format!("Launched {}", entry.display_name),
+                "completed",
+                "{}",
+                false,
+            );
+            Ok(ipc_ok(entry))
+        }
+        Ok(Err(e)) => Ok(ipc_err("LAUNCH_ERROR", e.to_string())),
+        Err(e) => Ok(ipc_err("TASK_JOIN_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_control_volume(
+    state: State<'_, AppState>,
+    action: String,
+    value: Option<i32>,
+) -> Result<IpcResponse<VolumeState>, String> {
+    if let Err(err) = check_permission(&state, "nexora.desktop", Capability::DesktopAutomation) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    let op = match action.trim().to_ascii_lowercase().as_str() {
+        "get" | "status" => VolumeOperation::Get,
+        "set" => VolumeOperation::Set {
+            percent: value.unwrap_or(50).clamp(0, 100) as u8,
+        },
+        "up" | "increase" => VolumeOperation::Step {
+            delta: value.unwrap_or(10).clamp(1, 50) as i8,
+        },
+        "down" | "decrease" => VolumeOperation::Step {
+            delta: -value.unwrap_or(10).clamp(1, 50) as i8,
+        },
+        "mute" => VolumeOperation::Mute { muted: true },
+        "unmute" => VolumeOperation::Mute { muted: false },
+        other => {
+            return Ok(ipc_err(
+                "VALIDATION_ERROR",
+                format!("Unsupported volume action '{}'", other),
+            ))
+        }
+    };
+    let is_mutation = !matches!(op, VolumeOperation::Get);
+    match tokio::task::spawn_blocking(move || control_master_volume(op)).await {
+        Ok(Ok(vol)) => {
+            if is_mutation {
+                let _ = state.audit.record(
+                    "DESKTOP_UI",
+                    "WINDOWS_VOLUME_CONTROL",
+                    &format!("{}%", vol.percent),
+                    "SUCCESS",
+                    "{}",
+                );
+                let _ = state.storage.record_assistant_action(
+                    "volume_control",
+                    &format!(
+                        "Set master volume to {}%{}",
+                        vol.percent,
+                        if vol.muted { " (muted)" } else { "" }
+                    ),
+                    "completed",
+                    "{}",
+                    false,
+                );
+            }
+            Ok(ipc_ok(vol))
+        }
+        Ok(Err(e)) => Ok(ipc_err("VOLUME_CONTROL_ERROR", e.to_string())),
+        Err(e) => Ok(ipc_err("TASK_JOIN_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_list_pending_confirmations(
+    state: State<'_, AppState>,
+) -> Result<IpcResponse<Vec<PendingConfirmation>>, String> {
+    Ok(ipc_ok(state.assistant.list_pending_confirmations().await))
+}
+
+#[tauri::command]
+pub async fn assistant_resolve_confirmation(
+    state: State<'_, AppState>,
+    action_id: Option<String>,
+    approve: bool,
+) -> Result<IpcResponse<AssistantActionRecord>, String> {
+    if let Err(err) = check_permission(&state, "nexora.desktop", Capability::DesktopAutomation) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    match state
+        .assistant
+        .resolve_confirmation(action_id.as_deref(), approve)
+        .await
+    {
+        Ok(rec) => Ok(ipc_ok(rec)),
+        Err(e) => Ok(ipc_err("CONFIRMATION_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_list_actions(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<IpcResponse<Vec<AssistantActionRecord>>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageRead) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    match state.storage.list_assistant_actions(limit.unwrap_or(40)) {
+        Ok(list) => Ok(ipc_ok(list)),
+        Err(e) => Ok(ipc_err("STORAGE_ERROR", e.to_string())),
+    }
+}
+
+#[tauri::command]
+pub async fn assistant_search_knowledge(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<IpcResponse<KnowledgeSearchResult>, String> {
+    if let Err(err) = check_permission(&state, "nexora.core", Capability::StorageRead) {
+        return Ok(IpcResponse {
+            success: false,
+            data: None,
+            error: Some(err),
+        });
+    }
+    let storage = state.storage.clone();
+    match tokio::task::spawn_blocking(move || search_local_knowledge(&storage, &query)).await {
+        Ok(res) => Ok(ipc_ok(res)),
+        Err(e) => Ok(ipc_err("TASK_JOIN_ERROR", e.to_string())),
+    }
 }

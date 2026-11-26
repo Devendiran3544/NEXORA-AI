@@ -15,6 +15,7 @@ nexora-storage = { path = "../../../crates/nexora-storage" }
 nexora-ai = { path = "../../../crates/nexora-ai" }
 nexora-modules = { path = "../../../crates/nexora-modules" }
 nexora-voice = { path = "../../../crates/nexora-voice" }
+nexora-assistant = { path = "../../../crates/nexora-assistant" }
 
 tauri = { version = "2.1", features = [] }
 serde.workspace = true

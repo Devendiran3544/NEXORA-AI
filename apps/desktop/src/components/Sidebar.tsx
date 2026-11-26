@@ -1,13 +1,23 @@
 import React from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { LayoutDashboard, Layers, MessageSquare, Settings, Cpu } from 'lucide-react';
+import {
+  LayoutDashboard,
+  Layers,
+  MessageSquare,
+  Settings,
+  Cpu,
+  CheckSquare,
+} from 'lucide-react';
 
 export const Sidebar: React.FC = () => {
-  const { activeTab, setActiveTab } = useAppStore();
+  const { activeTab, setActiveTab, tasks, pendingConfirmations } = useAppStore();
+
+  const pendingTaskCount = tasks.filter((t) => t.status === 'pending').length;
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'chat', label: 'AI Workspace', icon: MessageSquare },
+    { id: 'workspace', label: 'Tasks & OS', icon: CheckSquare },
     { id: 'models', label: 'Model Manager', icon: Cpu },
     { id: 'modules', label: 'Module Hub', icon: Layers },
     { id: 'settings', label: 'Settings', icon: Settings },
@@ -23,14 +33,27 @@ export const Sidebar: React.FC = () => {
             <button
               key={item.id}
               onClick={() => setActiveTab(item.id)}
-              className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 isActive
                   ? 'bg-blue-600/20 text-blue-400 border border-blue-500/30'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
               }`}
             >
-              <Icon className={`w-4 h-4 ${isActive ? 'text-blue-400' : 'text-slate-400'}`} />
-              <span>{item.label}</span>
+              <span className="flex items-center space-x-3">
+                <Icon className={`w-4 h-4 ${isActive ? 'text-blue-400' : 'text-slate-400'}`} />
+                <span>{item.label}</span>
+              </span>
+              {item.id === 'workspace' && (pendingConfirmations.length > 0 || pendingTaskCount > 0) && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
+                    pendingConfirmations.length > 0
+                      ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40'
+                      : 'bg-blue-500/20 text-blue-300'
+                  }`}
+                >
+                  {pendingConfirmations.length > 0 ? pendingConfirmations.length : pendingTaskCount}
+                </span>
+              )}
             </button>
           );
         })}

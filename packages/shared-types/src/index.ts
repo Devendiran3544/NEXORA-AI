@@ -126,10 +126,15 @@ export interface ChatMessage {
   conversationId: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  spokenSummary?: string;
   timestampUtc: string;
   tokensIn?: number;
   tokensOut?: number;
   latencyMs?: number;
+  intent?: string;
+  actionExecuted?: string | null;
+  pendingConfirmation?: PendingConfirmation | null;
+  source?: 'chat' | 'voice';
   routing?: RoutingInfo;
 }
 
@@ -452,16 +457,31 @@ export type TtsTelemetryEvent =
     }
   | { type: 'error'; message: string; status: TtsStatus };
 
-// --- 11. Barge-In & Voice Conversation Subsystem (Phase 3.5) ---
+// --- 11. Barge-In & Voice Conversation Subsystem (Phase 3.5 & 3.6) ---
 export type ConversationState =
   | 'idle'
   | 'listening'
   | 'processing_speech'
+  | 'ai_responding'
   | 'speaking'
   | 'interrupted'
   | 'recovering';
 
 export type BargeInEnvironmentMode = 'headset' | 'speaker';
+
+export interface VoiceTurnReply {
+  conversation_id: string;
+  user_message_id: string;
+  assistant_message_id: string;
+  reply_text: string;
+  spoken_text: string;
+  should_speak: boolean;
+  language?: TtsLanguage | null;
+  provider_id?: string | null;
+  model?: string | null;
+  is_local: boolean;
+  action_executed?: string | null;
+}
 
 export interface ConversationStatus {
   state: ConversationState;
@@ -480,6 +500,10 @@ export interface ConversationStatus {
   last_error?: string | null;
   listening_resumed: boolean;
   stt_timeout_ms: number;
+  auto_voice_reply?: boolean;
+  active_conversation_id?: string | null;
+  last_ai_reply?: string | null;
+  voice_turn_count?: number;
 }
 
 export type ConversationTelemetryEvent =
@@ -496,5 +520,132 @@ export type ConversationTelemetryEvent =
       was_interruption: boolean;
       status: ConversationStatus;
     }
+  | {
+      type: 'assistant_reply_ready';
+      transcript: SttTranscriptionResult;
+      reply: VoiceTurnReply;
+      status: ConversationStatus;
+    }
   | { type: 'recovered'; message: string; status: ConversationStatus }
   | { type: 'error'; message: string; status: ConversationStatus };
+
+// --- 10. Core Assistant, Productivity & Windows Capabilities ---
+export interface PendingConfirmation {
+  action_id: string;
+  intent_kind: string;
+  description: string;
+  target: string;
+  created_at_utc: string;
+}
+
+export interface AiStreamChunkEvent {
+  conversationId: string;
+  chunkId: string;
+  delta: string;
+  isFinal: boolean;
+  finishReason?: string | null;
+}
+
+export interface AssistantTask {
+  task_id: string;
+  title: string;
+  notes: string;
+  status: string;
+  priority: string;
+  due_at?: string | null;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryEntry {
+  memory_id: string;
+  category: string;
+  title: string;
+  content: string;
+  tags: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApprovedRoot {
+  root_id: string;
+  path: string;
+  label: string;
+  added_at: string;
+}
+
+export interface AssistantActionRecord {
+  action_id: string;
+  intent_kind: string;
+  summary: string;
+  status: string;
+  detail_json: string;
+  requires_confirmation: boolean;
+  created_at: string;
+}
+
+export interface MessageSearchHit {
+  message_id: string;
+  conversation_id: string;
+  sender_type: string;
+  snippet: string;
+  created_at: string;
+}
+
+export interface FileSearchMatch {
+  path: string;
+  file_name: string;
+  root_label: string;
+  size_bytes: number;
+  snippet?: string | null;
+}
+
+export interface DocumentSummaryResult {
+  path: string;
+  file_name: string;
+  size_bytes: number;
+  line_count: number;
+  summary: string;
+  preview: string;
+  used_llm: boolean;
+}
+
+export interface KnowledgeSearchResult {
+  query: string;
+  memories: MemoryEntry[];
+  tasks: AssistantTask[];
+  messages: MessageSearchHit[];
+  files: FileSearchMatch[];
+}
+
+export interface AppCatalogEntry {
+  id: string;
+  display_name: string;
+  aliases: string[];
+  target: string;
+  is_uri: boolean;
+  available: boolean;
+}
+
+export interface VolumeState {
+  percent: number;
+  muted: boolean;
+  supported: boolean;
+}
+
+export interface WindowsSystemOverview {
+  os_name: string;
+  hostname: string;
+  cpu_usage_pct: number;
+  logical_processors: number;
+  ram_total_mb: number;
+  ram_used_mb: number;
+  ram_free_mb: number;
+  ram_pressure_pct: number;
+  uptime_seconds: number;
+  system_drive_free_gb: number;
+  system_drive_total_gb: number;
+  volume_percent?: number | null;
+  volume_muted?: boolean | null;
+}
