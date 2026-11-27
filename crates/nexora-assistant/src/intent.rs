@@ -86,7 +86,7 @@ pub fn classify_intent(raw_input: &str) -> AssistantIntent {
     }
     if matches!(
         lower.as_str(),
-        "cancel action" | "deny" | "reject action" | "abort action"
+        "cancel" | "cancel action" | "deny" | "reject action" | "abort action"
     ) {
         return AssistantIntent::ConfirmPending {
             approve: false,
@@ -196,8 +196,11 @@ pub fn classify_intent(raw_input: &str) -> AssistantIntent {
 
     // 4. Safe Windows operations
     if lower.contains("lock screen")
+        || lower.contains("lock the screen")
         || lower.contains("lock workstation")
-        || lower == "lock computer"
+        || lower.contains("lock my workstation")
+        || lower.contains("lock computer")
+        || lower.contains("lock my computer")
         || lower == "lock my pc"
         || lower == "lock pc"
     {
@@ -357,7 +360,10 @@ pub fn classify_intent(raw_input: &str) -> AssistantIntent {
     }
     for prefix in [
         "search knowledge for ",
+        "search my knowledge for ",
+        "search local knowledge for ",
         "search notes for ",
+        "search my notes for ",
         "search history for ",
     ] {
         if lower.starts_with(prefix) {
@@ -482,6 +488,25 @@ mod tests {
         assert_eq!(
             classify_intent("Explain Rust ownership cleanly"),
             AssistantIntent::GeneralChat
+        );
+        assert_eq!(
+            classify_intent("search my knowledge for ALPHA_9981"),
+            AssistantIntent::SearchKnowledge {
+                query: "ALPHA_9981".to_string()
+            }
+        );
+        assert_eq!(
+            classify_intent("lock my workstation"),
+            AssistantIntent::SafeSystemOp {
+                operation: SafeSystemOperation::LockWorkstation
+            }
+        );
+        assert_eq!(
+            classify_intent("cancel"),
+            AssistantIntent::ConfirmPending {
+                approve: false,
+                action_id: None
+            }
         );
     }
 }

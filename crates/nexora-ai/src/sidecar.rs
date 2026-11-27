@@ -47,7 +47,57 @@ impl SidecarProcessManager {
         if candidate.exists() {
             return candidate;
         }
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            for rel in [
+                r"Programs\Python\Python312\python.exe",
+                r"Programs\Python\Python311\python.exe",
+                r"Programs\Python\Python313\python.exe",
+            ] {
+                let p = PathBuf::from(&local_app).join(rel);
+                if p.exists() {
+                    return p;
+                }
+            }
+        }
         PathBuf::from("python")
+    }
+
+    pub fn resolve_script_path() -> Option<PathBuf> {
+        if let Ok(explicit) = std::env::var("NEXORA_SIDECAR_SCRIPT") {
+            let p = PathBuf::from(explicit);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+
+        let relative_candidates = [
+            PathBuf::from("services/ai_sidecar/server.py"),
+            PathBuf::from("../services/ai_sidecar/server.py"),
+            PathBuf::from("../../services/ai_sidecar/server.py"),
+            PathBuf::from("../../../services/ai_sidecar/server.py"),
+        ];
+        for cand in relative_candidates {
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(dir) = exe_path.parent() {
+                for rel in [
+                    "services/ai_sidecar/server.py",
+                    "resources/services/ai_sidecar/server.py",
+                    "_up_/services/ai_sidecar/server.py",
+                ] {
+                    let p = dir.join(rel);
+                    if p.exists() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+
+        None
     }
 
     pub async fn start(&self) -> AiResult<()> {
@@ -58,32 +108,41 @@ impl SidecarProcessManager {
         }
 
         let python_bin = Self::find_python();
-        let script_path = PathBuf::from("services/ai_sidecar/server.py");
-
-        if !script_path.exists() {
-            return Err(AiError::LocalWorkerOffline(format!(
-                "Sidecar script not found at {:?}",
-                script_path
-            )));
-        }
+        let script_path = Self::resolve_script_path().ok_or_else(|| {
+            AiError::LocalWorkerOffline(
+                "Sidecar script server.py not found in workspace or bundled resources".to_string(),
+            )
+        })?;
+        let canonical_script =
+            std::fs::canonicalize(&script_path).unwrap_or_else(|_| script_path.clone());
 
         info!(
-            "Spawning local AI sidecar process via {:?} on port {}...",
-            python_bin, self.port
+            "Spawning local AI sidecar process {:?} ({:?}) on port {}...",
+            canonical_script, python_bin, self.port
         );
 
-        let child = Command::new(&python_bin)
-            .arg(&script_path)
+        let mut cmd = Command::new(&python_bin);
+        if let Some(parent) = canonical_script.parent() {
+            cmd.current_dir(parent);
+        }
+        cmd.arg(&canonical_script)
             .arg("--port")
             .arg(self.port.to_string())
             .arg("--host")
             .arg("127.0.0.1")
             .arg("--token")
-            .arg(&self.auth_token)
-            .spawn()
-            .map_err(|e| {
-                AiError::LocalWorkerOffline(format!("Failed to spawn local AI microservice: {}", e))
-            })?;
+            .arg(&self.auth_token);
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let child = cmd.spawn().map_err(|e| {
+            AiError::LocalWorkerOffline(format!("Failed to spawn local AI microservice: {}", e))
+        })?;
 
         *child_guard = Some(child);
         self.is_running.store(true, Ordering::SeqCst);
@@ -91,10 +150,10 @@ impl SidecarProcessManager {
         // Configure the local provider with the generated authorization token
         self.provider.set_auth_token(self.auth_token.clone()).await;
 
-        // Poll health endpoint for up to 3 seconds until worker reports healthy
+        // Poll health endpoint for up to 5 seconds until worker reports healthy
         let start = std::time::Instant::now();
         let mut ready = false;
-        while start.elapsed() < Duration::from_secs(3) {
+        while start.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(200)).await;
             if self.provider.is_worker_alive().await {
                 ready = true;

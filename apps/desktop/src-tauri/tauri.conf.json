@@ -34,6 +34,13 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "../../../services/ai_sidecar/server.py": "services/ai_sidecar/server.py",
+      "../../../services/ai_sidecar/bin/llama-server.exe": "services/ai_sidecar/bin/llama-server.exe",
+      "../../../services/ai_sidecar/bin/*.dll": "services/ai_sidecar/bin/",
+      "../../../services/ai_sidecar/bin/whisper/whisper-server.exe": "services/ai_sidecar/bin/whisper/whisper-server.exe",
+      "../../../services/ai_sidecar/bin/whisper/*.dll": "services/ai_sidecar/bin/whisper/"
+    }
   }
 }

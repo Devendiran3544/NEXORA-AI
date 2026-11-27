@@ -248,8 +248,7 @@ impl NexoraModule for ProductivityTasksModule {
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     tracing_subscriber::fmt::init();
     info!("Starting NEXORA AI Commercial Desktop Application...");
 
@@ -274,38 +273,92 @@ async fn main() {
     orchestrator
         .resource_manager()
         .set_memory_ceiling(engine.config().memory_ceiling_mb);
-    let engine = Arc::new(Mutex::new(engine));
-    let sidecar = Arc::new(SidecarProcessManager::new(
-        8080,
-        orchestrator.local_provider(),
-    ));
-    let voice_manager = Arc::new(VoiceManager::default());
-    let stt_model_manager = Arc::new(SttModelManager::new(None));
-    let stt_manager = Arc::new(SttManager::new(
-        stt_model_manager,
-        orchestrator.resource_manager(),
-    ));
-    let _ = stt_manager.ensure_worker_started().await;
-    let tts_manager = Arc::new(TtsManager::new(orchestrator.resource_manager()));
-    tts_manager.ensure_worker_started().await;
-    let conversation_manager = Arc::new(ConversationManager::new(
-        voice_manager.clone(),
-        tts_manager.clone(),
-        stt_manager.clone(),
-        orchestrator.resource_manager(),
-    ));
-    conversation_manager.ensure_started().await;
 
-    let assistant = Arc::new(AssistantCoordinator::new(
-        engine.clone(),
-        storage.clone(),
-        orchestrator.clone(),
-        permissions.clone(),
-        audit.clone(),
-    ));
-    conversation_manager
-        .set_turn_responder(Some(assistant.clone()))
-        .await;
+    let init_storage = storage.clone();
+    let init_permissions = permissions.clone();
+    let init_audit = audit.clone();
+    let (
+        engine,
+        orchestrator,
+        sidecar,
+        voice_manager,
+        stt_manager,
+        tts_manager,
+        conversation_manager,
+        assistant,
+        modules,
+    ) = tauri::async_runtime::block_on(async move {
+        if engine.config().offline_only_mode {
+            orchestrator
+                .set_routing_mode(nexora_ai::RoutingMode::LocalOnly)
+                .await;
+        }
+        let engine = Arc::new(Mutex::new(engine));
+        let sidecar = Arc::new(SidecarProcessManager::new(
+            8080,
+            orchestrator.local_provider(),
+        ));
+        let voice_manager = Arc::new(VoiceManager::default());
+        let stt_model_manager = Arc::new(SttModelManager::new(None));
+        let stt_manager = Arc::new(SttManager::new(
+            stt_model_manager,
+            orchestrator.resource_manager(),
+        ));
+        let _ = stt_manager.ensure_worker_started().await;
+        let tts_manager = Arc::new(TtsManager::new(orchestrator.resource_manager()));
+        tts_manager.ensure_worker_started().await;
+        let conversation_manager = Arc::new(ConversationManager::new(
+            voice_manager.clone(),
+            tts_manager.clone(),
+            stt_manager.clone(),
+            orchestrator.resource_manager(),
+        ));
+        conversation_manager.ensure_started().await;
+
+        let assistant = Arc::new(AssistantCoordinator::new(
+            engine.clone(),
+            init_storage,
+            orchestrator.clone(),
+            init_permissions.clone(),
+            init_audit,
+        ));
+        conversation_manager
+            .set_turn_responder(Some(assistant.clone()))
+            .await;
+
+        let event_bus = EventBus::default();
+        let modules = Arc::new(ModuleRegistry::new(event_bus, init_permissions));
+
+        // Register built-in foundation modules
+        let _ = modules
+            .register(Box::new(SystemIntelligenceModule::new()))
+            .await;
+        let _ = modules.register(Box::new(DigitalMemoryModule::new())).await;
+        let _ = modules
+            .register(Box::new(WindowsAutomationModule::new()))
+            .await;
+        let _ = modules
+            .register(Box::new(ProductivityTasksModule::new()))
+            .await;
+
+        // Start default active modules
+        let _ = modules.start_module("nexora.system.intelligence").await;
+        let _ = modules.start_module("nexora.digital.memory").await;
+        let _ = modules.start_module("nexora.windows.automation").await;
+        let _ = modules.start_module("nexora.productivity.tasks").await;
+
+        (
+            engine,
+            orchestrator,
+            sidecar,
+            voice_manager,
+            stt_manager,
+            tts_manager,
+            conversation_manager,
+            assistant,
+            modules,
+        )
+    });
 
     let shutdown_voice = voice_manager.clone();
     let shutdown_stt = stt_manager.clone();
@@ -313,36 +366,14 @@ async fn main() {
     let shutdown_conv = conversation_manager.clone();
     let shutdown_sidecar = sidecar.clone();
 
-    let event_bus = EventBus::default();
-
-    let modules = Arc::new(ModuleRegistry::new(event_bus, permissions.clone()));
-
-    // Register built-in foundation modules
-    let _ = modules
-        .register(Box::new(SystemIntelligenceModule::new()))
-        .await;
-    let _ = modules.register(Box::new(DigitalMemoryModule::new())).await;
-    let _ = modules
-        .register(Box::new(WindowsAutomationModule::new()))
-        .await;
-    let _ = modules
-        .register(Box::new(ProductivityTasksModule::new()))
-        .await;
-
-    // Start default active modules
-    let _ = modules.start_module("nexora.system.intelligence").await;
-    let _ = modules.start_module("nexora.digital.memory").await;
-    let _ = modules.start_module("nexora.windows.automation").await;
-    let _ = modules.start_module("nexora.productivity.tasks").await;
-
     let app_state = AppState {
-        engine,
+        engine: engine.clone(),
         storage,
-        orchestrator,
+        orchestrator: orchestrator.clone(),
         modules,
         audit,
         permissions,
-        sidecar,
+        sidecar: sidecar.clone(),
         voice_manager,
         stt_manager,
         tts_manager,
@@ -350,6 +381,34 @@ async fn main() {
         assistant,
         ai_cancel_tx: Arc::new(Mutex::new(None)),
     };
+
+    // Non-blocking background startup of local AI sidecar + installed GGUF (Qwen 2.5 1.5B)
+    let boot_engine = engine;
+    let boot_orch = orchestrator;
+    let boot_sidecar = sidecar;
+    tauri::async_runtime::spawn(async move {
+        if SidecarProcessManager::resolve_script_path().is_none() {
+            return;
+        }
+        let has_installed = boot_orch
+            .model_manager()
+            .list_models()
+            .await
+            .into_iter()
+            .any(|m| m.is_installed);
+        if !has_installed {
+            return;
+        }
+        if let Ok(h) = nexora_core::HardwareWatchdog::snapshot(2, true) {
+            if h.memory.free_mb < 1500 {
+                return;
+            }
+        }
+        if boot_sidecar.start().await.is_ok() {
+            let _ = ensure_active_model_loaded_in_sidecar(&boot_engine, &boot_orch, &boot_sidecar)
+                .await;
+        }
+    });
 
     let app = tauri::Builder::default()
         .manage(app_state)
@@ -473,8 +532,28 @@ async fn main() {
         .build(tauri::generate_context!())
         .expect("Error while building NEXORA AI desktop application");
 
-    app.run(move |_app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    let shutdown_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    app.run(move |app_handle, event| {
+        if let tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::CloseRequested { .. },
+            ..
+        } = event
+        {
+            app_handle.exit(0);
+        }
+
+        if matches!(
+            event,
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+        ) && shutdown_done
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_ok()
+        {
             let cm = shutdown_conv.clone();
             let vm = shutdown_voice.clone();
             let sm = shutdown_stt.clone();
@@ -486,10 +565,20 @@ async fn main() {
                     .build()
                 {
                     rt.block_on(async move {
-                        cm.shutdown().await;
-                        let _ = vm.stop_capture().await;
-                        sm.shutdown().await;
-                        tm.shutdown().await;
+                        let _ =
+                            tokio::time::timeout(std::time::Duration::from_secs(2), cm.shutdown())
+                                .await;
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            vm.stop_capture(),
+                        )
+                        .await;
+                        let _ =
+                            tokio::time::timeout(std::time::Duration::from_secs(2), sm.shutdown())
+                                .await;
+                        let _ =
+                            tokio::time::timeout(std::time::Duration::from_secs(2), tm.shutdown())
+                                .await;
                         let _ = sc.stop().await;
                     });
                 }

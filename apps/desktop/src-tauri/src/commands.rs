@@ -648,6 +648,26 @@ pub async fn set_active_model(
     {
         Ok(_) => {
             rm.record_model_loaded(estimated_ram_mb);
+            if state.sidecar.is_running()
+                || state.orchestrator.local_provider().is_worker_alive().await
+            {
+                let threads = state
+                    .engine
+                    .lock()
+                    .await
+                    .config()
+                    .max_cpu_inference_threads
+                    .clamp(1, 3);
+                let path = model.installed_path.unwrap_or_default();
+                if let Err(err) = state
+                    .orchestrator
+                    .local_provider()
+                    .load_model(&model.id, &path, threads, 2048)
+                    .await
+                {
+                    return Ok(ipc_err("SIDECAR_MODEL_LOAD_ERROR", err.to_string()));
+                }
+            }
             Ok(IpcResponse {
                 success: true,
                 data: Some(()),
@@ -789,6 +809,63 @@ pub async fn get_resource_snapshot(
     })
 }
 
+pub async fn ensure_active_model_loaded_in_sidecar(
+    engine: &Mutex<CoreEngine>,
+    orchestrator: &AiOrchestrator,
+    sidecar: &SidecarProcessManager,
+) -> Result<(), String> {
+    if !sidecar.is_running() && !orchestrator.local_provider().is_worker_alive().await {
+        return Err("Local AI sidecar is not running".to_string());
+    }
+
+    let mm = orchestrator.model_manager();
+    mm.scan_installed_models();
+    let models = mm.list_models().await;
+    let active_id = mm.get_active_model_id().await;
+
+    let selected = models
+        .iter()
+        .find(|m| m.id == active_id && m.is_installed)
+        .or_else(|| {
+            models
+                .iter()
+                .find(|m| m.id == "qwen-2.5-1.5b-instruct" && m.is_installed)
+        })
+        .or_else(|| models.iter().find(|m| m.is_installed))
+        .cloned();
+
+    let Some(model) = selected else {
+        return Ok(());
+    };
+
+    if model.id != active_id {
+        let _ = mm.set_active_model(&model.id).await;
+    }
+
+    let path = model.installed_path.unwrap_or_default();
+    if path.is_empty() {
+        return Ok(());
+    }
+
+    let rm = orchestrator.resource_manager();
+    rm.validate_admission(model.ram_required_mb)
+        .map_err(|e| e.to_string())?;
+    let threads = engine
+        .lock()
+        .await
+        .config()
+        .max_cpu_inference_threads
+        .clamp(1, 3);
+
+    orchestrator
+        .local_provider()
+        .load_model(&model.id, &path, threads, 2048)
+        .await
+        .map_err(|e| e.to_string())?;
+    rm.record_model_loaded(model.ram_required_mb);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn start_local_sidecar(state: State<'_, AppState>) -> Result<IpcResponse<()>, String> {
     let (ram_free_mb, _) = match HardwareWatchdog::snapshot(2, true) {
@@ -812,11 +889,22 @@ pub async fn start_local_sidecar(state: State<'_, AppState>) -> Result<IpcRespon
     }
 
     match state.sidecar.start().await {
-        Ok(_) => Ok(IpcResponse {
-            success: true,
-            data: Some(()),
-            error: None,
-        }),
+        Ok(_) => {
+            if let Err(err) = ensure_active_model_loaded_in_sidecar(
+                &state.engine,
+                &state.orchestrator,
+                &state.sidecar,
+            )
+            .await
+            {
+                tracing::warn!("Sidecar started, deferred local model load: {}", err);
+            }
+            Ok(IpcResponse {
+                success: true,
+                data: Some(()),
+                error: None,
+            })
+        }
         Err(err) => Ok(IpcResponse {
             success: false,
             data: None,
@@ -1675,6 +1763,30 @@ pub async fn conversation_start(
 ) -> Result<IpcResponse<ConversationStatus>, String> {
     if let Err(resp) = check_tts_permissions(&state) {
         return Ok(resp);
+    }
+
+    // Automatically warm-load an installed offline Whisper model on first voice session
+    let stt_st = state.stt_manager.status().await;
+    if matches!(stt_st.state, nexora_voice::SttState::Unloaded) {
+        let installed = state.stt_manager.model_manager().list_models().await;
+        let preferred = installed
+            .iter()
+            .find(|m| m.id == "whisper-base-q5_1" && m.is_installed && m.is_valid)
+            .or_else(|| {
+                installed
+                    .iter()
+                    .find(|m| m.id == "whisper-tiny-q5_1" && m.is_installed && m.is_valid)
+            })
+            .or_else(|| installed.iter().find(|m| m.is_installed && m.is_valid));
+        if let Some(model) = preferred {
+            if let Err(err) = state.stt_manager.load_model(&model.id).await {
+                tracing::warn!(
+                    "Auto-loading installed STT model '{}' failed: {}",
+                    model.id,
+                    err
+                );
+            }
+        }
     }
 
     match state

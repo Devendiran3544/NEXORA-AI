@@ -64,6 +64,7 @@ pub struct StorageUsageReport {
 
 pub struct ModelManager {
     models_dir: PathBuf,
+    auto_discovered: bool,
     client: Client,
     catalogue: RwLock<HashMap<String, ModelMetadata>>,
     active_downloads: RwLock<HashMap<String, DownloadProgress>>,
@@ -71,17 +72,41 @@ pub struct ModelManager {
     active_model_id: RwLock<String>,
 }
 
+fn resolve_default_models_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("NEXORA_MODELS_DIR") {
+        return PathBuf::from(d);
+    }
+    if let Ok(d) = std::env::var("NEXORA_DATA_DIR") {
+        return PathBuf::from(d).join("models");
+    }
+    for rel in [
+        ".nexora/models",
+        "../.nexora/models",
+        "../../.nexora/models",
+        "../../../.nexora/models",
+    ] {
+        let p = PathBuf::from(rel);
+        if p.exists() {
+            return p;
+        }
+    }
+    if let Ok(app_data) = std::env::var("APPDATA") {
+        let p = PathBuf::from(app_data)
+            .join("nexora")
+            .join("NEXORA AI")
+            .join("data")
+            .join("models");
+        if fs::create_dir_all(&p).is_ok() {
+            return p;
+        }
+    }
+    PathBuf::from(".nexora/models")
+}
+
 impl ModelManager {
     pub fn new(models_dir: Option<PathBuf>) -> Self {
-        let dir = models_dir.unwrap_or_else(|| {
-            if let Ok(d) = std::env::var("NEXORA_MODELS_DIR") {
-                PathBuf::from(d)
-            } else if let Ok(d) = std::env::var("NEXORA_DATA_DIR") {
-                PathBuf::from(d).join("models")
-            } else {
-                PathBuf::from(".nexora/models")
-            }
-        });
+        let auto_discovered = models_dir.is_none();
+        let dir = models_dir.unwrap_or_else(resolve_default_models_dir);
 
         let _ = fs::create_dir_all(&dir);
 
@@ -161,6 +186,7 @@ impl ModelManager {
 
         let mgr = Self {
             models_dir: dir,
+            auto_discovered,
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(300))
                 .build()
@@ -172,6 +198,26 @@ impl ModelManager {
         };
 
         mgr.scan_installed_models();
+
+        // Automatically select Qwen 2.5 1.5B (or any installed model) if default isn't installed
+        if let Ok(cat) = mgr.catalogue.try_read() {
+            let default_installed = cat
+                .get("llama-3.2-1b-instruct")
+                .map(|m| m.is_installed)
+                .unwrap_or(false);
+            if !default_installed {
+                if let Some(qwen) = cat.get("qwen-2.5-1.5b-instruct").filter(|m| m.is_installed) {
+                    if let Ok(mut active) = mgr.active_model_id.try_write() {
+                        *active = qwen.id.clone();
+                    }
+                } else if let Some(first_installed) = cat.values().find(|m| m.is_installed) {
+                    if let Ok(mut active) = mgr.active_model_id.try_write() {
+                        *active = first_installed.id.clone();
+                    }
+                }
+            }
+        }
+
         mgr
     }
 
@@ -188,21 +234,33 @@ impl ModelManager {
     }
 
     pub fn scan_installed_models(&self) {
-        if !self.models_dir.exists() {
-            return;
+        let mut scan_dirs = vec![self.models_dir.clone()];
+        if self.auto_discovered {
+            if let Ok(exe_path) = std::env::current_exe() {
+                if let Some(dir) = exe_path.parent() {
+                    scan_dirs.push(dir.join("models"));
+                }
+            }
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                scan_dirs.push(PathBuf::from(profile).join(".nexora").join("models"));
+            }
         }
 
-        let entries = match fs::read_dir(&self.models_dir) {
-            Ok(e) => e,
-            Err(_) => return,
-        };
-
         let mut installed_files = HashMap::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                if let Some(file_name) = path.file_name().and_then(|f| f.to_str()) {
-                    installed_files.insert(file_name.to_lowercase(), path);
+        for dir in scan_dirs {
+            if !dir.exists() {
+                continue;
+            }
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() {
+                        if let Some(file_name) = path.file_name().and_then(|f| f.to_str()) {
+                            installed_files
+                                .entry(file_name.to_lowercase())
+                                .or_insert(path);
+                        }
+                    }
                 }
             }
         }

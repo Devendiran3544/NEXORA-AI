@@ -23,6 +23,7 @@ impl LocalSidecarProvider {
         let endpoint = format!("{}/v1/chat/completions", base_url);
         Self {
             client: Client::builder()
+                .no_proxy()
                 .timeout(std::time::Duration::from_secs(120))
                 .build()
                 .unwrap(),
@@ -252,6 +253,7 @@ impl LlmProvider for LocalSidecarProvider {
         let mut full_content = String::new();
         let mut buffer = String::new();
         let mut chunk_index = 0u64;
+        let mut stream_done = false;
 
         while let Some(chunk_bytes) = resp.chunk().await? {
             let chunk_str = String::from_utf8_lossy(&chunk_bytes);
@@ -265,7 +267,7 @@ impl LlmProvider for LocalSidecarProvider {
                     continue;
                 }
 
-                if let Some(data) = line.strip_prefix("data: ") {
+                if let Some(data) = line.strip_prefix("data:").map(str::trim) {
                     if data == "[DONE]" {
                         let _ = chunk_tx
                             .send(StreamChunk {
@@ -276,6 +278,7 @@ impl LlmProvider for LocalSidecarProvider {
                                 usage: None,
                             })
                             .await;
+                        stream_done = true;
                         break;
                     }
 
@@ -295,6 +298,10 @@ impl LlmProvider for LocalSidecarProvider {
                         }
                     }
                 }
+            }
+
+            if stream_done {
+                break;
             }
         }
 

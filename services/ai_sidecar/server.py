@@ -229,6 +229,9 @@ def inspect_gguf_header(filepath):
 
 def get_llama_binary_path():
     """Finds the precompiled official llama-server.exe binary."""
+    explicit = os.environ.get("NEXORA_LLAMA_BIN")
+    if explicit and os.path.exists(explicit):
+        return explicit
     base_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = [
         os.path.join(base_dir, "bin", "llama-server.exe"),
@@ -503,10 +506,12 @@ class NexoraSidecarHandler(BaseHTTPRequestHandler):
                 ]
 
                 try:
+                    creationflags = 0x08000000 if IS_WINDOWS else 0
                     LLAMA_SERVER_PROC = subprocess.Popen(
                         cmd,
                         stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL
+                        stderr=subprocess.DEVNULL,
+                        creationflags=creationflags,
                     )
                 except Exception as e:
                     self.send_cors_and_headers(500)

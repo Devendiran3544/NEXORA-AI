@@ -390,9 +390,16 @@ impl WhisperServerBackend {
 
         if let Ok(exe_path) = std::env::current_exe() {
             if let Some(dir) = exe_path.parent() {
-                let sibling = dir.join("bin/whisper/whisper-server.exe");
-                if sibling.exists() {
-                    return Some(sibling);
+                for rel in [
+                    "services/ai_sidecar/bin/whisper/whisper-server.exe",
+                    "resources/services/ai_sidecar/bin/whisper/whisper-server.exe",
+                    "_up_/services/ai_sidecar/bin/whisper/whisper-server.exe",
+                    "bin/whisper/whisper-server.exe",
+                ] {
+                    let sibling = dir.join(rel);
+                    if sibling.exists() {
+                        return Some(sibling);
+                    }
                 }
             }
         }

@@ -59,6 +59,7 @@ pub struct SttDownloadProgress {
 
 pub struct SttModelManager {
     models_dir: PathBuf,
+    auto_discovered: bool,
     client: Client,
     catalogue: RwLock<HashMap<String, SttModelMetadata>>,
     active_downloads: RwLock<HashMap<String, SttDownloadProgress>>,
@@ -68,6 +69,7 @@ pub struct SttModelManager {
 
 impl SttModelManager {
     pub fn new(models_dir: Option<PathBuf>) -> Self {
+        let auto_discovered = models_dir.is_none();
         let dir = models_dir.unwrap_or_else(|| {
             if let Ok(d) = std::env::var("NEXORA_STT_MODELS_DIR") {
                 PathBuf::from(d)
@@ -76,7 +78,33 @@ impl SttModelManager {
             } else if let Ok(d) = std::env::var("NEXORA_DATA_DIR") {
                 PathBuf::from(d).join("models").join("stt")
             } else {
-                PathBuf::from(".nexora/models/stt")
+                let mut resolved = None;
+                for rel in [
+                    ".nexora/models/stt",
+                    "../.nexora/models/stt",
+                    "../../.nexora/models/stt",
+                    "../../../.nexora/models/stt",
+                ] {
+                    let p = PathBuf::from(rel);
+                    if p.exists() {
+                        resolved = Some(p);
+                        break;
+                    }
+                }
+                if resolved.is_none() {
+                    if let Ok(app_data) = std::env::var("APPDATA") {
+                        let p = PathBuf::from(app_data)
+                            .join("nexora")
+                            .join("NEXORA AI")
+                            .join("data")
+                            .join("models")
+                            .join("stt");
+                        if fs::create_dir_all(&p).is_ok() {
+                            resolved = Some(p);
+                        }
+                    }
+                }
+                resolved.unwrap_or_else(|| PathBuf::from(".nexora/models/stt"))
             }
         });
 
@@ -158,6 +186,7 @@ impl SttModelManager {
 
         let mgr = Self {
             models_dir: dir,
+            auto_discovered,
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(600))
                 .build()
@@ -256,21 +285,37 @@ impl SttModelManager {
     /// Re-scans the local STT models directory and refreshes installed + integrity flags.
     /// Does NOT download anything automatically.
     pub fn scan_installed_models(&self) {
-        if !self.models_dir.exists() {
-            return;
+        let mut scan_dirs = vec![self.models_dir.clone()];
+        if self.auto_discovered {
+            if let Ok(exe_path) = std::env::current_exe() {
+                if let Some(dir) = exe_path.parent() {
+                    scan_dirs.push(dir.join("models").join("stt"));
+                }
+            }
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                scan_dirs.push(
+                    PathBuf::from(profile)
+                        .join(".nexora")
+                        .join("models")
+                        .join("stt"),
+                );
+            }
         }
 
-        let entries = match fs::read_dir(&self.models_dir) {
-            Ok(e) => e,
-            Err(_) => return,
-        };
-
         let mut installed_files = HashMap::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                if let Some(name) = path.file_name().and_then(|f| f.to_str()) {
-                    installed_files.insert(name.to_lowercase(), path);
+        for dir in scan_dirs {
+            if !dir.exists() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Some(name) = path.file_name().and_then(|f| f.to_str()) {
+                        installed_files.entry(name.to_lowercase()).or_insert(path);
+                    }
                 }
             }
         }
