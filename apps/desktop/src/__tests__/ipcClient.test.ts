@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { IpcClient } from '../services/ipcClient';
+import {
+  IpcClient,
+  normalizeAppConfig,
+  normalizeCredentialStatus,
+  normalizeModules,
+  normalizeSystemHealth,
+  toRustAppConfig,
+} from '../services/ipcClient';
 
 describe('IpcClient Integration Contract Tests', () => {
   it('retrieves system health snapshot with memory and CPU telemetry', async () => {
@@ -78,5 +85,73 @@ describe('IpcClient Integration Contract Tests', () => {
 
     const exported = await IpcClient.exportConversation(convId, 'markdown');
     expect(exported).toContain('# Conversation Export');
+  });
+
+  it('normalizes snake_case Rust IPC payloads into camelCase UI models', () => {
+    const health = normalizeSystemHealth({
+      status: 'healthy',
+      cpu: { usage_pct: 23.5, core_count: 4, logical_processors: 4 },
+      memory: { total_mb: 10151, used_mb: 7200, free_mb: 2951, pressure_pct: 70.9 },
+      uptime_seconds: 1200,
+      active_modules_count: 4,
+      local_ai_ready: true,
+      timestamp_utc: '2026-11-27T05:00:00Z',
+    });
+    expect(health.cpu.usagePct).toBe(23.5);
+    expect(health.cpu.logicalProcessors).toBe(4);
+    expect(health.memory.usedMb).toBe(7200);
+    expect(health.memory.pressurePct).toBe(70.9);
+    expect(health.localAiReady).toBe(true);
+
+    const cfg = normalizeAppConfig({
+      version: '0.1.0',
+      ui_mode: 'futuristic_hud',
+      theme: 'dark',
+      telemetry_enabled: true,
+      offline_only_mode: true,
+      active_provider_id: 'local_sidecar',
+      max_cpu_inference_threads: 3,
+      memory_ceiling_mb: 2048,
+      auto_unload_ai_minutes: 5,
+    });
+    expect(cfg.uiMode).toBe('futuristic_hud');
+    expect(cfg.offlineOnlyMode).toBe(true);
+    expect(cfg.memoryCeilingMb).toBe(2048);
+    expect(toRustAppConfig(cfg)).toMatchObject({
+      ui_mode: 'futuristic_hud',
+      offline_only_mode: true,
+      memory_ceiling_mb: 2048,
+    });
+
+    const mods = normalizeModules([
+      {
+        manifest: {
+          id: 'nexora.system.intelligence',
+          name: 'System Intelligence',
+          version: '1.0.0',
+          description: 'Monitors CPU and RAM',
+          required_capabilities: ['SystemTelemetryRead'],
+          min_core_version: '0.1.0',
+          icon_name: 'Activity',
+          route: '/modules/system',
+          sidebar: true,
+          has_settings: true,
+        },
+        state: 'active',
+        memory_usage_bytes: 1024,
+        last_active_utc: '2026-11-27T05:00:00Z',
+      },
+    ]);
+    expect(mods[0].manifest.iconName).toBe('Activity');
+    expect(mods[0].manifest.requiredCapabilities).toEqual(['SystemTelemetryRead']);
+    expect(mods[0].memoryUsageBytes).toBe(1024);
+
+    const cred = normalizeCredentialStatus({
+      provider_id: 'gemini',
+      has_key: true,
+      last_updated_utc: null,
+    });
+    expect(cred.providerId).toBe('gemini');
+    expect(cred.hasKey).toBe(true);
   });
 });

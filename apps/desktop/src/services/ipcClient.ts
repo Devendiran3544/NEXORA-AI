@@ -52,6 +52,99 @@ const isTauriContext = (): boolean => {
 /**
  * Robust IPC bridge connecting React UI to the native Rust systems core.
  */
+export function normalizeSystemHealth(raw: Record<string, unknown>): SystemHealth {
+  const cpu = (raw.cpu ?? {}) as Record<string, unknown>;
+  const memory = (raw.memory ?? {}) as Record<string, unknown>;
+  return {
+    status: (raw.status as SystemHealth['status']) ?? 'healthy',
+    cpu: {
+      usagePct: Number(cpu.usagePct ?? cpu.usage_pct ?? 0),
+      coreCount: Number(cpu.coreCount ?? cpu.core_count ?? 4),
+      logicalProcessors: Number(cpu.logicalProcessors ?? cpu.logical_processors ?? 4),
+      frequencyMhz:
+        cpu.frequencyMhz !== undefined
+          ? Number(cpu.frequencyMhz)
+          : cpu.frequency_mhz !== undefined
+            ? Number(cpu.frequency_mhz)
+            : undefined,
+    },
+    memory: {
+      totalMb: Number(memory.totalMb ?? memory.total_mb ?? 0),
+      usedMb: Number(memory.usedMb ?? memory.used_mb ?? 0),
+      freeMb: Number(memory.freeMb ?? memory.free_mb ?? 0),
+      pressurePct: Number(memory.pressurePct ?? memory.pressure_pct ?? 0),
+    },
+    uptimeSeconds: Number(raw.uptimeSeconds ?? raw.uptime_seconds ?? 0),
+    activeModulesCount: Number(raw.activeModulesCount ?? raw.active_modules_count ?? 0),
+    localAiReady: Boolean(raw.localAiReady ?? raw.local_ai_ready ?? false),
+    timestampUtc: String(raw.timestampUtc ?? raw.timestamp_utc ?? new Date().toISOString()),
+  };
+}
+
+export function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
+  return {
+    version: String(raw.version ?? '0.1.0'),
+    uiMode: ((raw.uiMode ?? raw.ui_mode ?? 'fluent_desktop') as AppConfig['uiMode']),
+    theme: ((raw.theme ?? 'dark') as AppConfig['theme']),
+    telemetryEnabled: Boolean(raw.telemetryEnabled ?? raw.telemetry_enabled ?? true),
+    offlineOnlyMode: Boolean(raw.offlineOnlyMode ?? raw.offline_only_mode ?? false),
+    activeProviderId: String(raw.activeProviderId ?? raw.active_provider_id ?? 'local_sidecar'),
+    maxCpuInferenceThreads: Number(
+      raw.maxCpuInferenceThreads ?? raw.max_cpu_inference_threads ?? 3
+    ),
+    memoryCeilingMb: Number(raw.memoryCeilingMb ?? raw.memory_ceiling_mb ?? 2048),
+    autoUnloadAiMinutes: Number(raw.autoUnloadAiMinutes ?? raw.auto_unload_ai_minutes ?? 5),
+  };
+}
+
+export function toRustAppConfig(config: AppConfig): Record<string, unknown> {
+  return {
+    version: config.version,
+    ui_mode: config.uiMode,
+    theme: config.theme,
+    telemetry_enabled: config.telemetryEnabled,
+    offline_only_mode: config.offlineOnlyMode,
+    active_provider_id: config.activeProviderId,
+    max_cpu_inference_threads: config.maxCpuInferenceThreads,
+    memory_ceiling_mb: config.memoryCeilingMb,
+    auto_unload_ai_minutes: config.autoUnloadAiMinutes,
+  };
+}
+
+export function normalizeModules(list: Record<string, unknown>[]): ModuleSummary[] {
+  return list.map((item) => {
+    const m = (item.manifest ?? {}) as Record<string, unknown>;
+    return {
+      manifest: {
+        id: String(m.id ?? ''),
+        name: String(m.name ?? ''),
+        version: String(m.version ?? '1.0.0'),
+        description: String(m.description ?? ''),
+        requiredCapabilities: (m.requiredCapabilities ??
+          m.required_capabilities ??
+          []) as ModuleSummary['manifest']['requiredCapabilities'],
+        minCoreVersion: String(m.minCoreVersion ?? m.min_core_version ?? '0.1.0'),
+        iconName: String(m.iconName ?? m.icon_name ?? 'Activity'),
+        route: String(m.route ?? '/'),
+        sidebar: Boolean(m.sidebar ?? true),
+        hasSettings: Boolean(m.hasSettings ?? m.has_settings ?? false),
+      },
+      state: (item.state as ModuleSummary['state']) ?? 'registered',
+      memoryUsageBytes: Number(item.memoryUsageBytes ?? item.memory_usage_bytes ?? 0),
+      lastActiveUtc: String(item.lastActiveUtc ?? item.last_active_utc ?? ''),
+      errorDetail: (item.errorDetail ?? item.error_detail) as string | undefined,
+    };
+  });
+}
+
+export function normalizeCredentialStatus(raw: Record<string, unknown>): CredentialStatus {
+  return {
+    providerId: String(raw.providerId ?? raw.provider_id ?? ''),
+    hasKey: Boolean(raw.hasKey ?? raw.has_key ?? false),
+    lastUpdatedUtc: (raw.lastUpdatedUtc ?? raw.last_updated_utc) as string | undefined,
+  };
+}
+
 export class IpcClient {
   private static async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     if (isTauriContext()) {
@@ -70,19 +163,23 @@ export class IpcClient {
   // --- Core & System Telemetry ---
 
   public static async getSystemHealth(): Promise<SystemHealth> {
-    return this.invoke<SystemHealth>('get_system_health');
+    const raw = await this.invoke<Record<string, unknown>>('get_system_health');
+    return normalizeSystemHealth(raw);
   }
 
   public static async getAppConfig(): Promise<AppConfig> {
-    return this.invoke<AppConfig>('get_app_config');
+    const raw = await this.invoke<Record<string, unknown>>('get_app_config');
+    return normalizeAppConfig(raw);
   }
 
   public static async saveAppConfig(config: AppConfig): Promise<void> {
-    return this.invoke<void>('save_app_config', { config });
+    const payload = isTauriContext() ? toRustAppConfig(config) : config;
+    return this.invoke<void>('save_app_config', { config: payload });
   }
 
   public static async listModules(): Promise<ModuleSummary[]> {
-    return this.invoke<ModuleSummary[]>('list_modules');
+    const raw = await this.invoke<Record<string, unknown>[]>('list_modules');
+    return normalizeModules(raw);
   }
 
   public static async toggleModule(moduleId: string, enable: boolean): Promise<void> {
@@ -96,7 +193,10 @@ export class IpcClient {
   }
 
   public static async checkCredentialStatus(providerId: string): Promise<CredentialStatus> {
-    return this.invoke<CredentialStatus>('check_credential_status', { providerId });
+    const raw = await this.invoke<Record<string, unknown>>('check_credential_status', {
+      providerId,
+    });
+    return normalizeCredentialStatus(raw);
   }
 
   // --- AI Orchestration & Chat ---
